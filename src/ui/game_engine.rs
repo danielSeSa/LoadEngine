@@ -504,6 +504,7 @@ fn inspector(
                 });
                 return;
             };
+            let tex_names = gs.textures.list();
             let Some(e) = gs.scene.get_mut(sel) else { return };
 
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -550,6 +551,26 @@ fn inspector(
                                         ui.label("Color");
                                         ui.color_edit_button_rgb(color);
                                     });
+                                }
+                                Component::Texture { id, tiling } => {
+                                    let cur = tex_names
+                                        .iter()
+                                        .find(|(i, _)| i == id)
+                                        .map(|(_, n)| n.clone())
+                                        .unwrap_or_else(|| "(missing)".into());
+                                    egui::ComboBox::from_id_source((eid, idx, "tex"))
+                                        .selected_text(cur)
+                                        .show_ui(ui, |ui| {
+                                            for (tid, name) in &tex_names {
+                                                ui.selectable_value(&mut *id, *tid, name);
+                                            }
+                                        });
+                                    ui.add(
+                                        egui::Slider::new(tiling, 0.05..=16.0)
+                                            .logarithmic(true)
+                                            .text("Tiling"),
+                                    );
+                                    ui.weak("Triplanar mapping, 1 repeat per world unit × tiling.");
                                 }
                                 Component::Light { kind, color, intensity } => {
                                     ui.horizontal(|ui| {

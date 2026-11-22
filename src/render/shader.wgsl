@@ -1,10 +1,9 @@
-// LoadEngine scene shader: meshes, wireframe, sky, infinite grid, selection outline.
-
 struct Light {
-    pos_kind: vec4<f32>,   // xyz: direction-to-light (kind 0) or position (kind 1); w: kind
-    color: vec4<f32>,      // rgb: linear color * intensity
+    pos_kind: vec4<f32>,
+    color: vec4<f32>,
 };
 
+// باید دقیقاً با GlobalsRaw در gpu.rs یکی باشد
 struct Globals {
     view_proj: mat4x4<f32>,
     inv_view_proj: mat4x4<f32>,
@@ -13,17 +12,19 @@ struct Globals {
     sky_bottom: vec4<f32>,
     ambient: vec4<f32>,
     wire_color: vec4<f32>,
-    params: vec4<f32>,     // z: wire depth bias
-    counts: vec4<u32>,     // x: light count
+    params: vec4<f32>,
+    counts: vec4<u32>,
     lights: array<Light, 8>,
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(1) @binding(0) var mask_tex: texture_2d<f32>;
+@group(2) @binding(0) var albedo_tex: texture_2d<f32>;
+@group(2) @binding(1) var albedo_smp: sampler;
 
-// ---------------------------------------------------------------------
-//  Meshes
-// ---------------------------------------------------------------------
+// =====================================================================
+//  Meshes (solid + wireframe + selection mask)
+// =====================================================================
 
 struct MeshIn {
     @location(0) pos: vec3<f32>,
@@ -32,7 +33,8 @@ struct MeshIn {
     @location(3) m1: vec4<f32>,
     @location(4) m2: vec4<f32>,
     @location(5) m3: vec4<f32>,
-    @location(6) color: vec4<f32>,   // rgb: base color (sRGB), w: 1 = double sided
+    @location(6) color: vec4<f32>,
+    @location(7) extra: vec4<f32>,   // x = tiling (0 = no texture)
 };
 
 struct MeshOut {
@@ -40,10 +42,12 @@ struct MeshOut {
     @location(0) world: vec3<f32>,
     @location(1) nrm: vec3<f32>,
     @location(2) color: vec4<f32>,
+    @location(3) local: vec3<f32>,
+    @location(4) lnrm: vec3<f32>,
+    @location(5) @interpolate(flat) scale: vec4<f32>,
 };
 
 fn world_normal(i: MeshIn) -> vec3<f32> {
-    // cofactor matrix: correct normals under non-uniform scale, no inverse needed
     let a = i.m0.xyz;
     let b = i.m1.xyz;
     let c = i.m2.xyz;
@@ -62,17 +66,35 @@ fn vs_mesh(i: MeshIn) -> MeshOut {
     o.world = w.xyz;
     o.nrm = world_normal(i);
     o.color = i.color;
+    o.local = i.pos;
+    o.lnrm = i.nrm;
+    let s = vec3<f32>(length(i.m0.xyz), length(i.m1.xyz), length(i.m2.xyz));
+    o.scale = vec4<f32>(s * i.extra.x, select(0.0, 1.0, i.extra.x > 0.0));
     return o;
 }
 
 @fragment
 fn fs_mesh(i: MeshOut) -> @location(0) vec4<f32> {
+    let p = i.local * i.scale.xyz;
+    let dpx = dpdx(p);
+    let dpy = dpdy(p);
+
     let v = normalize(g.eye.xyz - i.world);
     var n = normalize(i.nrm);
     if (i.color.w > 0.5 && dot(n, v) < 0.0) {
         n = -n;
     }
-    let base = pow(i.color.rgb, vec3<f32>(2.2));
+
+    var albedo = vec3<f32>(1.0);
+    if (i.scale.w > 0.5) {
+        var w = pow(abs(normalize(i.lnrm)), vec3<f32>(4.0));
+        w = w / (w.x + w.y + w.z);
+        let tx = textureSampleGrad(albedo_tex, albedo_smp, p.zy, dpx.zy, dpy.zy).rgb;
+        let ty = textureSampleGrad(albedo_tex, albedo_smp, p.xz, dpx.xz, dpy.xz).rgb;
+        let tz = textureSampleGrad(albedo_tex, albedo_smp, p.xy, dpx.xy, dpy.xy).rgb;
+        albedo = tx * w.x + ty * w.y + tz * w.z;
+    }
+    let base = pow(i.color.rgb, vec3<f32>(2.2)) * albedo;
     let hemi = n.y * 0.5 + 0.5;
 
     var diffuse = vec3<f32>(0.0);
@@ -102,15 +124,12 @@ fn fs_mesh(i: MeshOut) -> @location(0) vec4<f32> {
     return vec4<f32>(col, 1.0);
 }
 
-// ---------------------------------------------------------------------
-//  Wireframe (depth-biased so it sits on top of the surface)
-// ---------------------------------------------------------------------
-
 @vertex
 fn vs_wire(i: MeshIn) -> @builtin(position) vec4<f32> {
     let model = mat4x4<f32>(i.m0, i.m1, i.m2, i.m3);
     var clip = g.view_proj * (model * vec4<f32>(i.pos, 1.0));
-    clip.z = clip.z * (1.0 + g.params.z);
+    // Reverse-Z: کمی بزرگ‌تر یعنی جلوتر
+    clip.z = clip.z + clip.w * g.params.z;
     return clip;
 }
 
@@ -119,10 +138,6 @@ fn fs_wire() -> @location(0) vec4<f32> {
     return g.wire_color;
 }
 
-// ---------------------------------------------------------------------
-//  Selection mask
-// ---------------------------------------------------------------------
-
 @vertex
 fn vs_mask(i: MeshIn) -> @builtin(position) vec4<f32> {
     let model = mat4x4<f32>(i.m0, i.m1, i.m2, i.m3);
@@ -130,105 +145,120 @@ fn vs_mask(i: MeshIn) -> @builtin(position) vec4<f32> {
 }
 
 @fragment
-fn fs_mask() -> @location(0) vec4<f32> {
-    return vec4<f32>(1.0);
+fn fs_mask() -> @location(0) f32 {
+    return 1.0;
 }
 
-// ---------------------------------------------------------------------
-//  Full-screen passes: sky, grid, outline
-// ---------------------------------------------------------------------
+// =====================================================================
+//  Full-screen passes: sky gradient, infinite ground grid, outline
+// =====================================================================
 
-struct FsIn {
+struct FullOut {
     @builtin(position) pos: vec4<f32>,
-    @location(0) uv: vec2<f32>,
-    @location(1) ndc: vec2<f32>,
+    @location(0) ndc: vec2<f32>,
 };
 
 @vertex
-fn vs_full(@builtin(vertex_index) vi: u32) -> FsIn {
-    var p = array<vec2<f32>, 3>(
-        vec2<f32>(-1.0, -1.0),
-        vec2<f32>(3.0, -1.0),
-        vec2<f32>(-1.0, 3.0),
-    );
-    let xy = p[vi];
-    var o: FsIn;
-    o.pos = vec4<f32>(xy, 0.0, 1.0);
-    o.uv = xy * 0.5 + vec2<f32>(0.5);
-    o.ndc = xy;
+fn vs_full(@builtin(vertex_index) id: u32) -> FullOut {
+    let x = f32((id & 1u) * 4u) - 1.0;
+    let y = f32((id >> 1u) * 4u) - 1.0;
+    var o: FullOut;
+    o.pos = vec4<f32>(x, y, 0.0, 1.0);
+    o.ndc = vec2<f32>(x, y);
     return o;
 }
 
 @fragment
-fn fs_sky(in: FsIn) -> @location(0) vec4<f32> {
-    return mix(g.sky_bottom, g.sky_top, clamp(in.uv.y, 0.0, 1.0));
-}
-
-fn grid_line(coord: vec2<f32>, dd: vec2<f32>, scale: f32) -> f32 {
-    let c = coord / scale;
-    let d = max(dd / scale, vec2<f32>(0.000001));
-    let gr = abs(fract(c - vec2<f32>(0.5)) - vec2<f32>(0.5)) / d;
-    return 1.0 - min(min(gr.x, gr.y), 1.0);
+fn fs_sky(i: FullOut) -> @location(0) vec4<f32> {
+    let f = g.inv_view_proj * vec4<f32>(i.ndc, 0.0, 1.0);
+    let n = g.inv_view_proj * vec4<f32>(i.ndc, 1.0, 1.0);
+    let dir = normalize(f.xyz / f.w - n.xyz / n.w);
+    let t = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
+    let c = mix(g.sky_bottom.rgb, g.sky_top.rgb, smoothstep(0.25, 0.9, t));
+    return vec4<f32>(c, 1.0);
 }
 
 struct GridOut {
-    @location(0) color: vec4<f32>,
     @builtin(frag_depth) depth: f32,
+    @location(0) color: vec4<f32>,
 };
 
 @fragment
-fn fs_grid(in: FsIn) -> GridOut {
-    // ray from the eye through this pixel, intersected with the plane y = 0
-    let nh = g.inv_view_proj * vec4<f32>(in.ndc, 1.0, 1.0);
-    let near_p = nh.xyz / nh.w;
-    let dir = normalize(near_p - g.eye.xyz);
-    let t = -g.eye.y / dir.y;
-    let hit = g.eye.xyz + dir * t;
-    let coord = hit.xz;
-    let dd = fwidth(coord);
+fn fs_grid(i: FullOut) -> GridOut {
+    let f = g.inv_view_proj * vec4<f32>(i.ndc, 0.0, 1.0);
+    let n = g.inv_view_proj * vec4<f32>(i.ndc, 1.0, 1.0);
+    let p0 = n.xyz / n.w;
+    let p1 = f.xyz / f.w;
+    let dy = p1.y - p0.y;
+    var o: GridOut;
+
+    if (abs(dy) < 0.00001) {
+        discard;
+    }
+    let t = -p0.y / dy;
+    if (t <= 0.0) {
+        discard;
+    }
+    let hit = p0 + t * (p1 - p0);
+    let dist = length(hit.xz - g.eye.xz);
+    let fade = 1.0 - smoothstep(18.0, 95.0, dist);
+    if (fade <= 0.005) {
+        discard;
+    }
+
+    let c1 = hit.xz;
+    let w1 = fwidth(c1);
+    let g1 = abs(fract(c1 - 0.5) - 0.5) / max(w1, vec2<f32>(0.0001));
+    let l1 = 1.0 - clamp(min(g1.x, g1.y), 0.0, 1.0);
+
+    let c10 = hit.xz * 0.1;
+    let w10 = fwidth(c10);
+    let g10 = abs(fract(c10 - 0.5) - 0.5) / max(w10, vec2<f32>(0.0001));
+    let l10 = 1.0 - clamp(min(g10.x, g10.y), 0.0, 1.0);
+
+    let ax = 1.0 - clamp(abs(hit.z) / max(w1.y * 1.6, 0.0001), 0.0, 1.0);
+    let az = 1.0 - clamp(abs(hit.x) / max(w1.x * 1.6, 0.0001), 0.0, 1.0);
+
+    var col = vec3<f32>(0.09, 0.10, 0.12);
+    var alpha = max(l1 * 0.35, l10 * 0.72);
+    if (ax > 0.05) {
+        col = mix(col, vec3<f32>(0.85, 0.16, 0.16), ax);
+        alpha = max(alpha, ax * 0.9);
+    }
+    if (az > 0.05) {
+        col = mix(col, vec3<f32>(0.16, 0.32, 0.90), az);
+        alpha = max(alpha, az * 0.9);
+    }
+    if (alpha <= 0.01) {
+        discard;
+    }
 
     let clip = g.view_proj * vec4<f32>(hit, 1.0);
-    let depth = clip.z / clip.w;
-
-    let aa = max(dd.x, dd.y);
-    let minor = grid_line(coord, dd, 1.0) * (1.0 - smoothstep(0.06, 0.4, aa));
-    let major = grid_line(coord, dd, 10.0) * (1.0 - smoothstep(0.6, 3.0, aa));
-    let ax = 1.0 - min(abs(coord.y) / max(dd.y, 0.000001), 1.0);
-    let az = 1.0 - min(abs(coord.x) / max(dd.x, 0.000001), 1.0);
-
-    var rgb = vec3<f32>(0.8);
-    rgb = mix(rgb, vec3<f32>(0.85, 0.07, 0.07), ax);
-    rgb = mix(rgb, vec3<f32>(0.07, 0.2, 0.9), az);
-    var a = max(minor * 0.10, major * 0.22);
-    a = max(a, max(ax, az) * 0.7);
-    let fade = 1.0 - clamp(t / 120.0, 0.0, 1.0);
-    a = a * fade * fade;
-
-    let ok = t > 0.0 && clip.w > 0.0 && depth > 0.0 && depth <= 1.0;
-    var out: GridOut;
-    out.color = vec4<f32>(rgb, select(0.0, a, ok));
-    // tiny relative bias so grid lines win against a coplanar ground mesh
-    out.depth = select(0.0, depth * 1.00001, ok);
-    return out;
+    o.depth = clamp(clip.z / clip.w, 0.0, 1.0);
+    o.color = vec4<f32>(col, alpha * fade);
+    return o;
 }
 
 @fragment
-fn fs_outline(in: FsIn) -> @location(0) vec4<f32> {
-    let dims = vec2<i32>(textureDimensions(mask_tex));
-    let p = vec2<i32>(in.pos.xy);
+fn fs_outline(i: FullOut) -> @location(0) vec4<f32> {
+    let dims = vec2<i32>(textureDimensions(mask_tex, 0));
+    let p = clamp(vec2<i32>(i.pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
     let c = textureLoad(mask_tex, p, 0).r;
-    var sum = 0.0;
-    var cnt = 0.0;
-    for (var y = -2; y <= 2; y = y + 1) {
-        for (var x = -2; x <= 2; x = x + 1) {
-            if (x * x + y * y <= 5) {
-                let q = clamp(p + vec2<i32>(x, y), vec2<i32>(0), dims - vec2<i32>(1));
-                sum = sum + textureLoad(mask_tex, q, 0).r;
-                cnt = cnt + 1.0;
+    if (c > 0.5) {
+        discard;
+    }
+    var near = 0.0;
+    for (var dy = -2; dy <= 2; dy = dy + 1) {
+        for (var dx = -2; dx <= 2; dx = dx + 1) {
+            if (dx * dx + dy * dy > 5) {
+                continue;
             }
+            let q = clamp(p + vec2<i32>(dx, dy), vec2<i32>(0), dims - vec2<i32>(1));
+            near = max(near, textureLoad(mask_tex, q, 0).r);
         }
     }
-    let cover = sum / cnt;
-    let a = (1.0 - c) * smoothstep(0.0, 0.3, cover);
-    return vec4<f32>(1.0, 0.30, 0.02, a);
+    if (near < 0.5) {
+        discard;
+    }
+    return vec4<f32>(1.0, 0.50, 0.04, 1.0);
 }

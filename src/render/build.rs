@@ -141,9 +141,11 @@ pub fn fill_request(
         }
         scratch.push((
             prim,
+            0u32, // شناسه‌ی تکسچر (۰ = بدون تکسچر)، بعداً از کامپوننت مش پر می‌شود
             InstanceRaw {
                 model: w.to_cols_array_2d(),
                 color: [color[0], color[1], color[2], if mesh.double_sided { 1.0 } else { 0.0 }],
+                extra: [0.0; 4],
             },
         ));
     }
@@ -157,12 +159,12 @@ pub fn fill_request(
     }
 
     // گروه‌بندی بر اساس مش تا هر مش با یک Draw Call رسم شود
-    scratch.sort_unstable_by_key(|(p, _)| *p);
-    for (p, inst) in scratch.iter() {
+    scratch.sort_unstable_by_key(|(p, t, _)| (*p, *t));
+    for (p, t, inst) in scratch.iter() {
         let idx = req.instances.len() as u32;
         match req.batches.last_mut() {
-            Some(b) if b.prim == *p => b.count += 1,
-            _ => req.batches.push(Batch { prim: *p, start: idx, count: 1 }),
+            Some(b) if b.prim == *p && b.tex == *t => b.count += 1,
+            _ => req.batches.push(Batch { prim: *p, tex: *t, start: idx, count: 1 }),
         }
         req.instances.push(*inst);
     }
@@ -178,6 +180,7 @@ pub fn fill_request(
                             InstanceRaw {
                                 model: world[i].to_cols_array_2d(),
                                 color: [color[0], color[1], color[2], 0.0],
+                                extra: [0.0; 4],
                             },
                         ));
                     }

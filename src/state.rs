@@ -10,12 +10,14 @@ use crate::game::GameState;
 use crate::modeling::ModelState;
 use crate::render::{Link, SceneRenderer};
 use crate::ui;
+use crate::image_editor::ImageEditorState;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Workspace {
     GameEngine,
     Modeling,
     CodeEditor,
+    ImageEditor,
 }
 
 pub struct AppState {
@@ -24,6 +26,7 @@ pub struct AppState {
     pub game: GameState,
     pub modeling: ModelState,
     pub link: Link,
+    pub image_editor: ImageEditorState,
 }
 
 impl AppState {
@@ -34,6 +37,7 @@ impl AppState {
             game: GameState::new(),
             modeling: ModelState::new(),
             link: Link::new(),
+            image_editor: ImageEditorState::new(),
         }
     }
 }
@@ -128,7 +132,7 @@ impl State {
         );
         let mut egui_renderer = egui_wgpu::Renderer::new(&device, surface_format, None, 1);
 
-        let scene = SceneRenderer::new(&device);
+        let scene = SceneRenderer::new(&device, &queue);
         let tex = egui_renderer.register_native_texture(
             &device,
             scene.color_view(),
@@ -212,7 +216,8 @@ impl State {
                 &mut encoder,
                 &self.app.link.req,
                 &self.app.game.meshes,
-            );
+                &self.app.game.textures,
+                );
             if res.resized {
                 self.egui_renderer.update_egui_texture_from_wgpu_texture(
                     &self.device,

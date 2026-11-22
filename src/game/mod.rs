@@ -1,9 +1,11 @@
 pub mod mesh;
+pub mod texture;
 
 use std::collections::{HashMap, HashSet};
 
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use mesh::{MeshLib, Primitive};
+use texture::TextureLib;
 
 pub type EntityId = u64;
 
@@ -29,6 +31,7 @@ impl LightKind {
 #[derive(Clone, PartialEq)]
 pub enum Component {
     Mesh { prim: Primitive, color: [f32; 3] },
+    Texture { id: u32, tiling: f32 },
     Light { kind: LightKind, color: [f32; 3], intensity: f32 },
     Camera { fov: f32 },
     Script { path: String },
@@ -40,6 +43,7 @@ impl Component {
     pub fn name(&self) -> &'static str {
         match self {
             Component::Mesh { .. } => "Mesh Renderer",
+            Component::Texture { .. } => "Texture",
             Component::Light { .. } => "Light",
             Component::Camera { .. } => "Camera",
             Component::Script { .. } => "Script",
@@ -51,6 +55,7 @@ impl Component {
     pub fn icon(&self) -> &'static str {
         match self {
             Component::Mesh { .. } => "📦",
+            Component::Texture { .. } => "🖼",
             Component::Light { .. } => "💡",
             Component::Camera { .. } => "📷",
             Component::Script { .. } => "📜",
@@ -62,6 +67,7 @@ impl Component {
     pub fn templates() -> Vec<Component> {
         vec![
             Component::Mesh { prim: Primitive::Cube, color: [0.8, 0.8, 0.8] },
+            Component::Texture { id: 0, tiling: 1.0 },
             Component::Light { kind: LightKind::Point, color: [1.0, 1.0, 1.0], intensity: 1.0 },
             Component::Camera { fov: 60.0 },
             Component::Script { path: String::new() },
@@ -101,6 +107,13 @@ impl Entity {
     pub fn mesh(&self) -> Option<(Primitive, [f32; 3])> {
         self.components.iter().find_map(|c| match c {
             Component::Mesh { prim, color } => Some((*prim, *color)),
+            _ => None,
+        })
+    }
+
+    pub fn texture(&self) -> Option<(u32, f32)> {
+        self.components.iter().find_map(|c| match c {
+            Component::Texture { id, tiling } => Some((*id, *tiling)),
             _ => None,
         })
     }
@@ -464,6 +477,7 @@ pub struct GameState {
     pub snap: bool,
     pub cam: OrbitCam,
     pub meshes: MeshLib,
+    pub textures: TextureLib,
     pub undo: Vec<Scene>,
     pub redo: Vec<Scene>,
     pub mode: PlayMode,
@@ -496,6 +510,7 @@ impl GameState {
             snap: false,
             cam: OrbitCam::new(),
             meshes: MeshLib::new(),
+            textures: TextureLib::new(),
             undo: Vec::new(),
             redo: Vec::new(),
             mode: PlayMode::Edit,
@@ -518,7 +533,7 @@ impl GameState {
         gs
     }
 
-        pub fn alloc_model_id(&mut self) -> u32 {
+    pub fn alloc_model_id(&mut self) -> u32 {
         let id = self.next_model;
         self.next_model += 1;
         id
@@ -558,6 +573,33 @@ impl GameState {
             }
             if !found {
                 e.components.push(Component::Mesh { prim: target, color });
+            }
+        }
+    }
+
+    pub fn assign_texture(&mut self, eid: EntityId, tex: u32, tiling: f32) {
+        if self.scene.get(eid).map_or(true, |e| e.texture() == Some((tex, tiling))) {
+            return;
+        }
+        if self.mode == PlayMode::Edit {
+            self.undo.push(self.scene.clone());
+            self.redo.clear();
+            if self.undo.len() > 100 {
+                self.undo.remove(0);
+            }
+        }
+        if let Some(e) = self.scene.get_mut(eid) {
+            let mut found = false;
+            for c in e.components.iter_mut() {
+                if let Component::Texture { id, tiling: t } = c {
+                    *id = tex;
+                    *t = tiling;
+                    found = true;
+                    break;
+                }
+            }
+            if !found {
+                e.components.push(Component::Texture { id: tex, tiling });
             }
         }
     }

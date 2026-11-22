@@ -9,6 +9,7 @@ mod modeling;
 mod render;
 mod state;
 mod ui;
+mod image_editor;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

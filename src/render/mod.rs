@@ -13,7 +13,7 @@ use crate::game::{LightKind, Shading};
 pub use build::fill_request;
 pub use gpu::SceneRenderer;
 
-/// داده‌ی هر نمونه (instance) روی GPU: ۸۰ بایت
+/// داده‌ی هر نمونه (instance) روی GPU: ۹۶ بایت
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct InstanceRaw {
@@ -21,6 +21,8 @@ pub struct InstanceRaw {
     pub model: [[f32; 4]; 4],
     /// rgb = رنگ پایه (sRGB)، w = 1.0 برای مش دوطرفه
     pub color: [f32; 4],
+    /// x = texture tiling, 0 = untextured
+    pub extra: [f32; 4],
 }
 
 #[derive(Clone, Copy)]
@@ -32,10 +34,11 @@ pub struct LightData {
     pub color: Vec3,
 }
 
-/// بازه‌ی نمونه‌های یک مش در بافر Instance
+/// بازه‌ی نمونه‌های یک مش و یک تکسچر مشترک در بافر Instance
 #[derive(Clone, Copy)]
 pub struct Batch {
     pub prim: Primitive,
+    pub tex: u32,
     pub start: u32,
     pub count: u32,
 }
@@ -93,7 +96,7 @@ pub struct Link {
     pub req: SceneRequest,
     pub draw_calls: u32,
     pub tris: u32,
-    scratch: Vec<(Primitive, InstanceRaw)>,
+    scratch: Vec<(Primitive, u32, InstanceRaw)>,
 }
 
 impl Link {

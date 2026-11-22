@@ -2,6 +2,7 @@ pub mod editor;
 pub mod game_engine;
 pub mod modeling;
 pub mod viewport;
+pub mod image_editor;
 
 use crate::state::{AppState, Workspace};
 
@@ -9,6 +10,7 @@ const TABS: &[(Workspace, &str)] = &[
     (Workspace::GameEngine, "🎮 Game Engine"),
     (Workspace::Modeling, "🧊 Modeling"),
     (Workspace::CodeEditor, "💻 Code Editor"),
+    (Workspace::ImageEditor, "🖼 Image Editor"),
 ];
 
 pub fn draw(ctx: &egui::Context, app: &mut AppState) {
@@ -18,6 +20,7 @@ pub fn draw(ctx: &egui::Context, app: &mut AppState) {
         Workspace::GameEngine => game_engine::draw(ctx, app),
         Workspace::Modeling => modeling::draw(ctx, app),
         Workspace::CodeEditor => editor::code_editor(ctx, app),
+        Workspace::ImageEditor => image_editor::draw(ctx, app),
     }
 }
 
