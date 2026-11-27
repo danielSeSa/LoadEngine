@@ -9,20 +9,25 @@ use crate::game::mesh::Primitive;
 use crate::game::{
     BottomTab, Component, EntityId, GameState, LightKind, PlayMode, Shading, Tool,
 };
-use crate::state::{AppState, Workspace};
+use crate::state::AppState;
 
 // =====================================================================
 //  Entry point
 // =====================================================================
 
 pub fn draw(ctx: &egui::Context, app: &mut AppState) {
+    // The script list comes from the Code Editor; it is empty while that workspace is off.
     let scripts: Vec<PathBuf> = app
         .editor
-        .files
-        .iter()
-        .filter(|p| p.extension().map_or(false, |e| e == "les"))
-        .cloned()
-        .collect();
+        .as_ref()
+        .map(|ed| {
+            ed.files
+                .iter()
+                .filter(|p| p.extension().map_or(false, |e| e == "les"))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
     let mut open_script: Option<PathBuf> = None;
 
     let dt = ctx.input(|i| i.stable_dt).min(0.05);
@@ -48,8 +53,10 @@ pub fn draw(ctx: &egui::Context, app: &mut AppState) {
     gs.commit(down);
 
     if let Some(id) = app.game.edit_request.take() {
-        app.modeling.load_entity(&mut app.game, id);
-        app.active_workspace = Workspace::Modeling;
+        app.open_in_modeling(id);
+    }
+    if let Some(path) = open_script {
+        app.open_script(path);
     }
 }
 

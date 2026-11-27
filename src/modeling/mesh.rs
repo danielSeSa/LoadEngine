@@ -1,4 +1,6 @@
+//modeling folder
 use glam::Vec3;
+use crate::game::mesh::ear_clip;
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::{PI, TAU};
 
@@ -167,7 +169,7 @@ impl EditMesh {
         self.rebuild_edges();
     }
 
-    fn apply_remap(&mut self, remap: &[u32]) {
+    pub(super) fn apply_remap(&mut self, remap: &[u32]) {
         let old = std::mem::take(&mut self.faces);
         for f in old {
             let mut g: Vec<u32> = Vec::with_capacity(f.len());
@@ -521,16 +523,43 @@ impl EditMesh {
     //  Merge / Weld
     // ------------------------------------------------------------
 
+    /// Merge by distance. Works on the selection when something is selected, otherwise on the
+    /// whole mesh. Neighbouring grid cells are searched too, so two points that sit on both sides
+    /// of a cell border are still merged.
     pub fn weld(&mut self, eps: f32) -> usize {
         let eps = eps.max(1e-6);
         let inv = 1.0 / eps;
+        let e2 = eps * eps;
         let before = self.verts.len();
-        let mut grid: HashMap<(i32, i32, i32), u32> = HashMap::with_capacity(before);
-        let mut remap = Vec::with_capacity(before);
-        for (i, p) in self.verts.iter().enumerate() {
-            let k = ((p.x * inv).round() as i32, (p.y * inv).round() as i32, (p.z * inv).round() as i32);
-            let t = *grid.entry(k).or_insert(i as u32);
-            remap.push(t);
+        let only_sel = !self.sel_v.is_empty();
+        let cell = |p: Vec3| ((p.x * inv).floor() as i32, (p.y * inv).floor() as i32, (p.z * inv).floor() as i32);
+        let mut grid: HashMap<(i32, i32, i32), Vec<u32>> = HashMap::with_capacity(before);
+        let mut remap: Vec<u32> = (0..before as u32).collect();
+        for i in 0..before {
+            if only_sel && !self.sel_v.contains(&(i as u32)) {
+                continue;
+            }
+            let p = self.verts[i];
+            let (cx, cy, cz) = cell(p);
+            let mut found: Option<u32> = None;
+            'search: for dx in -1..=1 {
+                for dy in -1..=1 {
+                    for dz in -1..=1 {
+                        if let Some(list) = grid.get(&(cx + dx, cy + dy, cz + dz)) {
+                            for &j in list {
+                                if (self.verts[j as usize] - p).length_squared() <= e2 {
+                                    found = Some(j);
+                                    break 'search;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            match found {
+                Some(j) => remap[i] = j,
+                None => grid.entry((cx, cy, cz)).or_default().push(i as u32),
+            }
         }
         self.apply_remap(&remap);
         before - self.verts.len()
@@ -643,8 +672,12 @@ impl EditMesh {
         for (i, f) in old.into_iter().enumerate() {
             if f.len() > 3 && (all || self.sel_f.contains(&(i as u32))) {
                 changed = true;
-                for k in 1..f.len() - 1 {
-                    self.faces.push(vec![f[0], f[k], f[k + 1]]);
+                // Ear clipping keeps concave polygons valid (a fan from f[0] would overlap).
+                let pts: Vec<Vec3> = f.iter().map(|&v| self.verts[v as usize]).collect();
+                let mut tri: Vec<u32> = Vec::new();
+                ear_clip(&pts, &mut tri);
+                for c in tri.chunks_exact(3) {
+                    self.faces.push(vec![f[c[0] as usize], f[c[1] as usize], f[c[2] as usize]]);
                 }
             } else {
                 self.faces.push(f);

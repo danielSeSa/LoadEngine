@@ -1,4 +1,4 @@
-use super::lexer::{tokenize, Tok};
+use super::lexer::{Lang, Tok, Token};
 
 #[derive(Clone, Debug)]
 pub struct Diagnostic {
@@ -7,13 +7,16 @@ pub struct Diagnostic {
     pub message: String,
 }
 
-/// چک ساده‌ی تعادل براکت‌ها (کامنت و رشته نادیده گرفته می‌شوند)
-pub fn check(src: &str) -> Vec<Diagnostic> {
+/// Simple bracket balance check (comments and strings are ignored).
+pub fn check(src: &str, tokens: &[Token], lang: Lang) -> Vec<Diagnostic> {
     let mut out = Vec::new();
+    if !lang.check_brackets() {
+        return out;
+    }
     let mut stack: Vec<(char, usize, usize)> = Vec::new();
     let (mut line, mut col) = (0usize, 0usize);
 
-    for tok in tokenize(src) {
+    for tok in tokens {
         let skip = matches!(tok.kind, Tok::Comment | Tok::Str);
         for ch in src[tok.start..tok.end].chars() {
             if !skip {
@@ -25,8 +28,7 @@ pub fn check(src: &str) -> Vec<Diagnostic> {
                             ']' => '[',
                             _ => '{',
                         };
-                        let top = stack.last().copied();
-                        match top {
+                        match stack.last().copied() {
                             Some((open, ..)) if open == expected => {
                                 stack.pop();
                             }
@@ -34,19 +36,11 @@ pub fn check(src: &str) -> Vec<Diagnostic> {
                                 out.push(Diagnostic {
                                     line,
                                     col,
-                                    message: format!(
-                                        "Mismatched '{ch}' (opened '{open}' at {}:{})",
-                                        l + 1,
-                                        c + 1
-                                    ),
+                                    message: format!("Mismatched '{ch}' (opened '{open}' at {}:{})", l + 1, c + 1),
                                 });
                                 stack.pop();
                             }
-                            None => out.push(Diagnostic {
-                                line,
-                                col,
-                                message: format!("Unexpected '{ch}'"),
-                            }),
+                            None => out.push(Diagnostic { line, col, message: format!("Unexpected '{ch}'") }),
                         }
                     }
                     _ => {}
@@ -64,5 +58,6 @@ pub fn check(src: &str) -> Vec<Diagnostic> {
     for (open, l, c) in stack {
         out.push(Diagnostic { line: l, col: c, message: format!("Unclosed '{open}'") });
     }
+    out.truncate(200);
     out
 }

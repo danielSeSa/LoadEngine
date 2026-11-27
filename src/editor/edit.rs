@@ -203,8 +203,12 @@ pub fn shift_lines(text: &mut String, sel: (usize, usize), dedent: bool) -> (usi
 }
 
 /// Ctrl+/
-pub fn toggle_comment(text: &mut String, sel: (usize, usize)) -> (usize, usize) {
+pub fn toggle_comment(text: &mut String, sel: (usize, usize), marker: &str) -> (usize, usize) {
     let (a, b) = ordered(sel);
+    if marker.is_empty() {
+        return (a, b);
+    }
+    let mlen = marker.chars().count();
     let sp = span(text, a, b);
     let lines: Vec<&str> = text.split('\n').collect();
     let total_lines = lines.len();
@@ -217,7 +221,7 @@ pub fn toggle_comment(text: &mut String, sel: (usize, usize)) -> (usize, usize) 
     if non_blank.is_empty() {
         return (a, b);
     }
-    let uncomment = non_blank.iter().all(|l| l.trim_start().starts_with("//"));
+    let uncomment = non_blank.iter().all(|l| l.trim_start().starts_with(marker));
     let min_indent = non_blank
         .iter()
         .map(|l| l.chars().take_while(|c| c.is_whitespace()).count())
@@ -239,7 +243,7 @@ pub fn toggle_comment(text: &mut String, sel: (usize, usize)) -> (usize, usize) 
         if uncomment {
             let lead = line.chars().take_while(|c| c.is_whitespace()).count();
             let (ws, body) = line.split_at(byte_idx(line, lead));
-            let rest = body.strip_prefix("//").unwrap_or(body);
+            let rest = body.strip_prefix(marker).unwrap_or(body);
             let rest2 = rest.strip_prefix(' ').unwrap_or(rest);
             out.push_str(ws);
             out.push_str(rest2);
@@ -247,9 +251,10 @@ pub fn toggle_comment(text: &mut String, sel: (usize, usize)) -> (usize, usize) 
         } else {
             let bi = byte_idx(line, min_indent);
             out.push_str(&line[..bi]);
-            out.push_str("// ");
+            out.push_str(marker);
+            out.push(' ');
             out.push_str(&line[bi..]);
-            d = 3;
+            d = mlen as isize + 1;
         }
         if i == sp.sl {
             caret_delta = d;
@@ -270,4 +275,103 @@ pub fn toggle_comment(text: &mut String, sel: (usize, usize)) -> (usize, usize) 
         };
         (start, end)
     }
+}
+// =====================================================================
+//  Line operations
+// =====================================================================
+
+/// Lines covered by the selection (an empty selection = the caret's line).
+fn line_block(text: &str, sel: (usize, usize)) -> (usize, usize) {
+    let (a, b) = ordered(sel);
+    let sp = span(text, a, b);
+    (sp.sl, sp.last)
+}
+
+/// Ctrl+Shift+D: duplicate the selected lines below. The caret moves to the copy.
+pub fn duplicate_lines(text: &mut String, sel: (usize, usize)) -> (usize, usize) {
+    let (sl, last) = line_block(text, sel);
+    let lines: Vec<&str> = text.split('\n').collect();
+    if sl >= lines.len() {
+        return sel;
+    }
+    let last = last.min(lines.len() - 1);
+    let block = &lines[sl..=last];
+    let shift: usize = block.iter().map(|l| l.chars().count() + 1).sum();
+    let mut out: Vec<&str> = Vec::with_capacity(lines.len() + block.len());
+    out.extend_from_slice(&lines[..=last]);
+    out.extend_from_slice(block);
+    out.extend_from_slice(&lines[last + 1..]);
+    let new_text = out.join("\n");
+    *text = new_text;
+    (sel.0 + shift, sel.1 + shift)
+}
+
+/// Ctrl+Shift+K: delete the selected lines.
+pub fn delete_lines(text: &mut String, sel: (usize, usize)) -> (usize, usize) {
+    let (sl, last) = line_block(text, sel);
+    let lines: Vec<&str> = text.split('\n').collect();
+    if sl >= lines.len() {
+        return sel;
+    }
+    let last = last.min(lines.len() - 1);
+    let mut out: Vec<&str> = Vec::with_capacity(lines.len());
+    out.extend_from_slice(&lines[..sl]);
+    out.extend_from_slice(&lines[last + 1..]);
+    let new_text = out.join("\n");
+    let remaining = out.len();
+    *text = new_text;
+    let line = sl.min(remaining.saturating_sub(1));
+    let c = line_to_char(text, line);
+    (c, c)
+}
+
+/// Alt+Up / Alt+Down: move the selected lines.
+pub fn move_lines(text: &mut String, sel: (usize, usize), up: bool) -> (usize, usize) {
+    let (sl, last) = line_block(text, sel);
+    let mut lines: Vec<String> = text.split('\n').map(|s| s.to_string()).collect();
+    if sl >= lines.len() {
+        return sel;
+    }
+    let last = last.min(lines.len() - 1);
+    if up {
+        if sl == 0 {
+            return sel;
+        }
+        let prev = lines.remove(sl - 1);
+        lines.insert(last, prev.clone());
+        let shift = prev.chars().count() + 1;
+        *text = lines.join("\n");
+        (sel.0.saturating_sub(shift), sel.1.saturating_sub(shift))
+    } else {
+        if last + 1 >= lines.len() {
+            return sel;
+        }
+        let next = lines.remove(last + 1);
+        lines.insert(sl, next.clone());
+        let shift = next.chars().count() + 1;
+        *text = lines.join("\n");
+        (sel.0 + shift, sel.1 + shift)
+    }
+}
+
+/// Identifier characters immediately before the caret: (start char index, word).
+pub fn word_before(text: &str, caret: usize) -> (usize, String) {
+    let b = byte_idx(text, caret);
+    let head = &text[..b];
+    let mut start_b = b;
+    for (i, c) in head.char_indices().rev() {
+        if c.is_ascii_alphanumeric() || c == '_' {
+            start_b = i;
+        } else {
+            break;
+        }
+    }
+    let start_c = head[..start_b].chars().count();
+    (start_c, head[start_b..].to_string())
+}
+
+/// Leading whitespace of the line that contains the char index.
+pub fn indent_of_line(text: &str, char_idx: usize) -> String {
+    let ls = line_start(text, char_idx);
+    text.chars().skip(ls).take_while(|c| *c == ' ' || *c == '\t').collect()
 }

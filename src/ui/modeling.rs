@@ -1,15 +1,24 @@
 use std::collections::HashSet;
 
 use egui::{
-    pos2, vec2, Align, Align2, Color32, Event, FontId, Key, Modifiers, Painter, PointerButton,
+    pos2, vec2, Align2, Color32, Event, FontId, Key, Modifiers, Painter, PointerButton,
     Pos2, Rect, RichText, Sense, Shape, Stroke,
 };
 use glam::{Mat4, Vec2, Vec3};
 
-use crate::game::{EntityId, GameState};
+use crate::game::mesh::ear_clip;
+use crate::game::GameState;
 use crate::modeling::mesh::{EditMesh, NONE};
-use crate::modeling::{Cam, Cmd, Constraint, ModalKind, ModelState, PrimKind, SelMode};
+use crate::modeling::{dist_seg, Cam, Cmd, Constraint, ModalKind, ModelState, PrimKind, SelMode};
 use crate::state::{AppState, Workspace};
+
+mod actions;
+mod help;
+mod icons;
+mod menu;
+mod panels;
+
+use actions::{Act, MPrefs};
 
 const AXIS_COL: [Color32; 3] = [
     Color32::from_rgb(235, 75, 75),
@@ -31,437 +40,63 @@ fn p2(v: Vec2) -> Pos2 {
 // =====================================================================
 
 pub fn draw(ctx: &egui::Context, app: &mut AppState) {
+    let Some(ms) = app.modeling.as_mut() else { return };
     let gs = &mut app.game;
-    let ms = &mut app.modeling;
-    let mut leave = toolbar(ctx, ms);
-    status_bar(ctx, ms);
-    left_panel(ctx, ms, gs);
-    right_panel(ctx, ms, gs);
+    let mut prefs = MPrefs::load(ctx);
+    let mut todo: Vec<Act> = Vec::new();
+    let mut leave = false;
+
+    // Keys that work everywhere in this workspace.
+    if !ctx.wants_keyboard_input() {
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F1)) {
+            prefs.help = !prefs.help;
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F3)) {
+            todo.push(Act::ShowPalette);
+        }
+    }
+
+    // Layout (same idea as Blender): menu bar on top, status bar at the bottom, tool shelf on the
+    // left, properties on the right, and a header that sits right above the viewport.
+    if let Some(a) = menu::bar(ctx, ms, &mut prefs) {
+        todo.push(a);
+    }
+    if prefs.status {
+        panels::status_bar(ctx, ms, &prefs);
+    }
+    if prefs.tools {
+        panels::shelf(ctx, ms, &mut prefs, &mut todo);
+    }
+    if prefs.props {
+        panels::props(ctx, ms, gs, &mut prefs, &mut todo);
+    }
+    if panels::header(ctx, ms, &mut prefs) {
+        leave = true;
+    }
     egui::CentralPanel::default()
         .frame(egui::Frame::none())
         .show(ctx, |ui| {
-            if viewport(ui, ms, &*gs) {
+            if viewport(ui, ms, &*gs, &mut prefs, &mut todo) {
                 leave = true;
             }
         });
-    ms.sync(gs);
-    if leave {
-        app.active_workspace = Workspace::GameEngine;
+    help::windows(ctx, ms, &mut prefs, &mut todo);
+    add_popup(ctx, &mut prefs, &mut todo);
+
+    if !todo.is_empty() {
+        ctx.request_repaint();
     }
-}
-
-// =====================================================================
-//  Toolbar / Status
-// =====================================================================
-
-fn toolbar(ctx: &egui::Context, ms: &mut ModelState) -> bool {
-    let mut leave = false;
-    egui::TopBottomPanel::top("model_toolbar").show(ctx, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("◀ Game Engine").on_hover_text("Tab").clicked() {
-                leave = true;
-            }
-            let label = if ms.target.is_some() {
-                format!("🔗 {}", ms.target_name)
-            } else {
-                "Scratch mesh".to_string()
-            };
-            ui.label(RichText::new(label).strong().color(Color32::from_rgb(255, 190, 80)));
-            ui.separator();
-            for (m, label, tip) in [
-                (SelMode::Vertex, "Vertex", "1"),
-                (SelMode::Edge, "Edge", "2"),
-                (SelMode::Face, "Face", "3"),
-            ] {
-                if ui.selectable_label(ms.mode == m, label).on_hover_text(tip).clicked() {
-                    ms.set_mode(m);
-                }
-            }
-            ui.separator();
-            ui.menu_button("➕ Add", |ui| {
-                for (k, n) in [
-                    (PrimKind::Cube, "Cube"),
-                    (PrimKind::Grid, "Grid"),
-                    (PrimKind::Sphere, "UV Sphere"),
-                    (PrimKind::Cylinder, "Cylinder"),
-                    (PrimKind::Cone, "Cone"),
-                    (PrimKind::Torus, "Torus"),
-                ] {
-                    if ui.button(n).clicked() {
-                        ms.add_primitive(k);
-                        ui.close_menu();
-                    }
-                }
-            });
-            ui.toggle_value(&mut ms.solid, "Solid");
-            ui.toggle_value(&mut ms.show_edges, "Edges");
-            ui.toggle_value(&mut ms.xray, "X-Ray");
-            ui.toggle_value(&mut ms.smooth_shade, "Smooth");
-            ui.separator();
-            if ui.button("Front").clicked() {
-                ms.cam.yaw = 0.0;
-                ms.cam.pitch = 0.0;
-            }
-            if ui.button("Right").clicked() {
-                ms.cam.yaw = std::f32::consts::FRAC_PI_2;
-                ms.cam.pitch = 0.0;
-            }
-            if ui.button("Top").clicked() {
-                ms.cam.pitch = 1.5;
-            }
-            ui.toggle_value(&mut ms.ortho, "Ortho").on_hover_text("5");
-            if ui.button("Frame").on_hover_text("Home").clicked() {
-                ms.frame_selected();
-            }
-            ui.separator();
-            if ui.add_enabled(!ms.undo.is_empty(), egui::Button::new("↶")).on_hover_text("Ctrl+Z").clicked() {
-                ms.undo();
-            }
-            if ui.add_enabled(!ms.redo.is_empty(), egui::Button::new("↷")).on_hover_text("Ctrl+Y").clicked() {
-                ms.redo();
-            }
-        });
-    });
-    leave
-}
-
-fn status_bar(ctx: &egui::Context, ms: &mut ModelState) {
-    egui::TopBottomPanel::bottom("model_status").exact_height(24.0).show(ctx, |ui| {
-        ui.horizontal_centered(|ui| {
-            let m = &ms.mesh;
-            ui.label(format!(
-                "Verts {}/{}  |  Edges {}  |  Faces {}/{}  |  Tris {}",
-                m.sel_v.len(),
-                m.verts.len(),
-                m.edges.len(),
-                m.sel_f.len(),
-                m.faces.len(),
-                m.tri_count()
-            ));
-            if m.sel_v.len() == 2 {
-                let mut it = m.sel_v.iter();
-                if let (Some(&a), Some(&b)) = (it.next(), it.next()) {
-                    let d = (m.verts[a as usize] - m.verts[b as usize]).length();
-                    ui.separator();
-                    ui.label(format!("Distance {d:.4}"));
-                }
-            }
-            if let Some(e) = &ms.eval {
-                ui.separator();
-                ui.label(format!("Modifiers → {} faces", e.faces.len()));
-            }
-            ui.separator();
-            ui.label(RichText::new(&ms.status).color(Color32::from_rgb(120, 190, 255)));
-        });
-    });
-}
-
-// =====================================================================
-//  Left panel (tools)
-// =====================================================================
-
-fn left_panel(ctx: &egui::Context, ms: &mut ModelState, gs: &mut GameState) {
-    egui::SidePanel::left("model_tools").default_width(205.0).show(ctx, |ui| {
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            egui::CollapsingHeader::new("➕ Add").default_open(true).show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for (k, n) in [
-                        (PrimKind::Cube, "Cube"),
-                        (PrimKind::Grid, "Grid"),
-                        (PrimKind::Sphere, "Sphere"),
-                        (PrimKind::Cylinder, "Cylinder"),
-                        (PrimKind::Cone, "Cone"),
-                        (PrimKind::Torus, "Torus"),
-                    ] {
-                        if ui.button(n).clicked() {
-                            ms.add_primitive(k);
-                        }
-                    }
-                });
-                ui.add(egui::Slider::new(&mut ms.add_size, 0.1..=10.0).text("Size"));
-                ui.checkbox(&mut ms.grab_on_add, "Grab after add");
-                ui.horizontal_wrapped(|ui| {
-                    if ui.small_button("Cursor → Selected").clicked() {
-                        ms.cursor_to_selected();
-                    }
-                    if ui.small_button("Cursor → Origin").clicked() {
-                        ms.cursor = Vec3::ZERO;
-                    }
-                });
-                if ui.button("🗑 Clear mesh").clicked() {
-                    ms.clear_mesh();
-                }
-            });
-
-            egui::CollapsingHeader::new("🖱 Select").default_open(true).show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if ui.small_button("All (A)").clicked() {
-                        ms.select_all();
-                    }
-                    if ui.small_button("None").clicked() {
-                        ms.select_none();
-                    }
-                    if ui.small_button("Invert").clicked() {
-                        ms.select_invert();
-                    }
-                    if ui.small_button("Linked (L)").clicked() {
-                        ms.select_linked();
-                    }
-                    if ui.small_button("More").clicked() {
-                        ms.select_more();
-                    }
-                    if ui.small_button("Less").clicked() {
-                        ms.select_less();
-                    }
-                });
-                ui.weak("Alt+Click: edge loop");
-            });
-
-            egui::CollapsingHeader::new("✥ Transform").default_open(true).show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button("Grab G").clicked() {
-                        ms.cmd = Some(Cmd::Grab);
-                    }
-                    if ui.button("Rotate R").clicked() {
-                        ms.cmd = Some(Cmd::Rotate);
-                    }
-                    if ui.button("Scale S").clicked() {
-                        ms.cmd = Some(Cmd::Scale);
-                    }
-                });
-                ui.checkbox(&mut ms.proportional, "Proportional (O)");
-                if ms.proportional {
-                    ui.add(egui::Slider::new(&mut ms.prop_radius, 0.05..=20.0).text("Radius"));
-                }
-                ui.checkbox(&mut ms.snap, "Snap (or hold Ctrl)");
-            });
-
-            egui::CollapsingHeader::new("🛠 Mesh").default_open(true).show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button("Extrude E").clicked() {
-                        ms.cmd = Some(Cmd::Extrude);
-                    }
-                    if ui.button("Inset I").clicked() {
-                        ms.cmd = Some(Cmd::Inset);
-                    }
-                    if ui.button("Duplicate ⇧D").clicked() {
-                        ms.cmd = Some(Cmd::Duplicate);
-                    }
-                    if ui.button("Fill F").clicked() {
-                        ms.op_fill();
-                    }
-                    if ui.button("Dissolve ^X").clicked() {
-                        ms.op_dissolve();
-                    }
-                    if ui.button("Delete X").clicked() {
-                        ms.op_delete();
-                    }
-                });
-                ui.horizontal(|ui| {
-                    if ui.button("Loop Cut ^R").clicked() {
-                        ms.op_loop_cut();
-                    }
-                    ui.add(egui::DragValue::new(&mut ms.cuts).clamp_range(1..=16));
-                });
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button("Subdivide").clicked() {
-                        ms.op_subdivide();
-                    }
-                    if ui.button("Poke").clicked() {
-                        ms.op_poke();
-                    }
-                    if ui.button("Triangulate").clicked() {
-                        ms.op_triangulate();
-                    }
-                });
-                ui.horizontal(|ui| {
-                    if ui.button("Solidify").clicked() {
-                        ms.op_solidify();
-                    }
-                    ui.add(egui::DragValue::new(&mut ms.solidify_t).speed(0.005).max_decimals(3));
-                });
-                ui.horizontal(|ui| {
-                    if ui.button("To Sphere").clicked() {
-                        ms.op_to_sphere();
-                    }
-                    ui.add(egui::DragValue::new(&mut ms.sphere_f).speed(0.01).clamp_range(0.0..=1.0));
-                });
-            });
-
-            egui::CollapsingHeader::new("🔗 Merge / Normals").default_open(false).show(ui, |ui| {
-                if ui.button("Merge at Center (M)").clicked() {
-                    ms.op_merge_center();
-                }
-                ui.horizontal(|ui| {
-                    if ui.button("By Distance").clicked() {
-                        ms.op_weld();
-                    }
-                    ui.add(egui::DragValue::new(&mut ms.weld_eps).speed(0.0001).max_decimals(5));
-                });
-                ui.horizontal(|ui| {
-                    if ui.button("Flip").clicked() {
-                        ms.op_flip();
-                    }
-                    if ui.button("Recalc ⇧N").clicked() {
-                        ms.op_recalc();
-                    }
-                });
-                ui.add(egui::Slider::new(&mut ms.smooth_iter, 1..=10).text("Iter"));
-                ui.add(egui::Slider::new(&mut ms.smooth_amt, 0.0..=1.0).text("Amount"));
-                if ui.button("Smooth Vertices").clicked() {
-                    ms.op_smooth();
-                }
-                ui.horizontal(|ui| {
-                    ui.label("Mirror (apply):");
-                    for (i, n) in ["X", "Y", "Z"].iter().enumerate() {
-                        if ui.small_button(*n).clicked() {
-                            ms.op_mirror(i);
-                        }
-                    }
-                });
-            });
-
-            egui::CollapsingHeader::new("🎮 Game Object").default_open(true).show(ui, |ui| {
-                if ui.button("Separate selection → new object").clicked() {
-                    ms.op_separate(gs);
-                }
-                ui.horizontal(|ui| {
-                    if ui.small_button("Origin → Center").clicked() {
-                        ms.op_recenter();
-                    }
-                    if ui.small_button("Origin → Bottom").clicked() {
-                        ms.op_origin_bottom();
-                    }
-                });
-            });
-        });
-    });
-}
-
-// =====================================================================
-//  Right panel (object / modifiers / overlays)
-// =====================================================================
-
-fn right_panel(ctx: &egui::Context, ms: &mut ModelState, gs: &mut GameState) {
-    egui::SidePanel::right("model_props").default_width(240.0).show(ctx, |ui| {
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.strong("🔗 Object");
-            let names: Vec<(EntityId, String)> =
-                gs.scene.entities.iter().map(|e| (e.id, e.name.clone())).collect();
-            let current = if ms.target.is_some() {
-                ms.target_name.clone()
-            } else {
-                "(scratch mesh)".to_string()
-            };
-            let mut pick: Option<EntityId> = None;
-            egui::ComboBox::from_id_source("model_target")
-                .selected_text(current)
-                .width(190.0)
-                .show_ui(ui, |ui| {
-                    for (id, n) in &names {
-                        if ui.selectable_label(ms.target == Some(*id), n.as_str()).clicked() {
-                            pick = Some(*id);
-                        }
-                    }
-                });
-            if let Some(id) = pick {
-                ms.load_entity(gs, id);
-            }
-            ui.checkbox(&mut ms.live, "Live sync to Game Engine");
-            ui.horizontal(|ui| {
-                if ui.button("Send as new").clicked() {
-                    ms.send_as_new(gs);
-                }
-                if ui.button("Detach").clicked() {
-                    ms.detach();
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.label("Color");
-                if ui.color_edit_button_rgb(&mut ms.color).changed() {
-                    ms.needs_sync = true;
-                }
-            });
-            ui.separator();
-
-            ui.strong("🧩 Modifiers");
-            ui.horizontal(|ui| {
-                ui.label("Mirror");
-                for (i, n) in ["X", "Y", "Z"].iter().enumerate() {
-                    if ui.checkbox(&mut ms.mirror[i], *n).changed() {
-                        ms.needs_sync = true;
-                    }
-                }
-            });
-            if ui.add(egui::Slider::new(&mut ms.subsurf, 0..=3).text("Subdivision")).changed() {
-                ms.needs_sync = true;
-            }
-            if ui.button("Apply modifiers").clicked() {
-                ms.apply_modifiers();
-            }
-            ui.separator();
-
-            ui.strong("👁 Overlays");
-            ui.checkbox(&mut ms.material, "Material color");
-            ui.checkbox(&mut ms.show_context, "Show other scene objects");
-            ui.checkbox(&mut ms.cull, "Backface culling");
-            ui.checkbox(&mut ms.grid, "Grid");
-            ui.checkbox(&mut ms.normals, "Face normals");
-            ui.separator();
-
-            ui.strong("📐 Selection median");
-            let m0 = ms.mesh.median();
-            let mut m1 = m0;
-            let mut start = false;
-            ui.horizontal(|ui| {
-                for (k, l) in ["X", "Y", "Z"].iter().enumerate() {
-                    ui.colored_label(AXIS_COL[k], *l);
-                    let r = ui.add(egui::DragValue::new(&mut m1[k]).speed(0.01).max_decimals(3));
-                    if r.drag_started() || r.gained_focus() {
-                        start = true;
-                    }
-                }
-            });
-            if ms.mesh.sel_v.is_empty() {
-                ui.weak("Nothing selected");
-            } else {
-                if start {
-                    ms.push_undo();
-                }
-                if m1 != m0 {
-                    ms.translate_selection(m1 - m0);
-                }
-            }
-            if let Some((lo, hi)) = ms.mesh.bounds() {
-                let d = hi - lo;
-                ui.weak(format!("Dimensions {:.2} × {:.2} × {:.2}", d.x, d.y, d.z));
-            }
-            ui.separator();
-
-            ui.strong("💾 OBJ");
-            ui.add(egui::TextEdit::singleline(&mut ms.obj_path).desired_width(f32::INFINITY));
-            ui.horizontal(|ui| {
-                if ui.button("Export").clicked() {
-                    ms.export_obj();
-                }
-                if ui.button("Import").clicked() {
-                    ms.import_obj();
-                }
-            });
-            ui.separator();
-
-            ui.strong("📟 Log");
-            egui::ScrollArea::vertical()
-                .id_source("model_log")
-                .max_height(140.0)
-                .stick_to_bottom(true)
-                .show(ui, |ui| {
-                    for l in &ms.log {
-                        ui.label(RichText::new(l).monospace().size(11.0));
-                    }
-                });
-        });
-    });
+    for a in todo {
+        if actions::run(a, ms, gs, &mut prefs) {
+            leave = true;
+        }
+    }
+    ms.sync(gs);
+    prefs.save(ctx);
+    if leave {
+        // Turns the Game Engine on first if it is off.
+        app.enable(Workspace::GameEngine);
+    }
 }
 
 // =====================================================================
@@ -542,7 +177,7 @@ fn nav_tips(cam: &Cam, rect: Rect) -> Vec<NavTip> {
 }
 
 /// خروجی true یعنی کاربر Tab زده و باید به Game Engine برگردیم
-fn viewport(ui: &mut egui::Ui, ms: &mut ModelState, gs: &GameState) -> bool {
+fn viewport(ui: &mut egui::Ui, ms: &mut ModelState, gs: &GameState, prefs: &mut MPrefs, todo: &mut Vec<Act>) -> bool {
     let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     let painter = ui.painter_at(rect);
     let ctx = ui.ctx().clone();
@@ -600,7 +235,7 @@ fn viewport(ui: &mut egui::Ui, ms: &mut ModelState, gs: &GameState) -> bool {
 
     let typing = ctx.wants_keyboard_input();
     if ms.modal.is_some() {
-        modal_input(ui, ms, &cam, mouse, ctrl, &resp);
+        modal_input(ui, ms, &cam, mouse, ctrl, &resp, prefs.gizmo_drag);
     } else {
         let mut nav_hit = false;
         if resp.clicked_by(PointerButton::Primary) {
@@ -614,14 +249,32 @@ fn viewport(ui: &mut egui::Ui, ms: &mut ModelState, gs: &GameState) -> bool {
                 }
             }
         }
+        let mut gizmo_hit = false;
+        if let Some(kind) = prefs.tool {
+            if resp.hovered()
+                && !alt
+                && !ms.mesh.sel_v.is_empty()
+                && ui.input(|i| i.pointer.primary_pressed())
+            {
+                if let Some(c) = gizmo_pick(ms, &cam, kind, mouse) {
+                    if ms.begin_transform(kind, mouse) {
+                        if let Some(m) = ms.modal.as_mut() {
+                            m.constraint = c;
+                        }
+                        prefs.gizmo_drag = true;
+                        gizmo_hit = true;
+                    }
+                }
+            }
+        }
         if !typing {
-            if resp.hovered() && hotkeys(ui, ms, mouse) {
+            if resp.hovered() && hotkeys(ui, ms, mouse, prefs) {
                 leave = true;
             }
-            if resp.drag_started_by(PointerButton::Primary) && !alt && !nav_hit {
+            if resp.drag_started_by(PointerButton::Primary) && !alt && !nav_hit && !gizmo_hit {
                 ms.box_start = resp.interact_pointer_pos().map(v2);
             }
-            if resp.clicked_by(PointerButton::Primary) && !nav_hit {
+            if resp.clicked_by(PointerButton::Primary) && !nav_hit && !gizmo_hit {
                 if let Some(p) = resp.interact_pointer_pos() {
                     if alt {
                         ms.pick_loop(v2(p), shift);
@@ -642,6 +295,9 @@ fn viewport(ui: &mut egui::Ui, ms: &mut ModelState, gs: &GameState) -> bool {
             }
         }
     }
+    if ms.modal.is_none() {
+        prefs.gizmo_drag = false;
+    }
 
     // اگر مش در همین فریم تغییر کرد، کش را دوباره بساز
     if ms.needs_sync || !ms.cache_ok() {
@@ -649,63 +305,122 @@ fn viewport(ui: &mut egui::Ui, ms: &mut ModelState, gs: &GameState) -> bool {
     }
 
     if ms.modal.is_none() {
-        resp.context_menu(|ui| context_items(ui, ms));
+        resp.context_menu(|ui| context_menu(ui, ms, prefs, todo));
     }
 
     draw_scene(&painter, ms, gs, &cam);
     draw_overlay(&painter, ms, &cam, rect, mouse);
+    if ms.modal.is_none() && !ms.mesh.sel_v.is_empty() {
+        if let Some(k) = prefs.tool {
+            draw_gizmo(&painter, ms, &cam, k, mouse);
+        }
+    }
+    draw_corner_info(&painter, ms, rect, prefs);
     draw_nav(&painter, &cam, rect);
     leave
 }
 
-fn context_items(ui: &mut egui::Ui, ms: &mut ModelState) {
-    let item = |ui: &mut egui::Ui, label: &str| -> bool {
-        let c = ui.button(label).clicked();
-        if c {
-            ui.close_menu();
-        }
-        c
+/// Right-click menu: shows the operators that make sense for the current select mode.
+fn context_menu(ui: &mut egui::Ui, ms: &ModelState, prefs: &MPrefs, todo: &mut Vec<Act>) {
+    let mut out: Option<Act> = None;
+    let title = match ms.mode {
+        SelMode::Vertex => "Vertex",
+        SelMode::Edge => "Edge",
+        SelMode::Face => "Face",
     };
-    if item(ui, "Extrude  (E)") {
-        ms.cmd = Some(Cmd::Extrude);
-    }
-    if item(ui, "Inset  (I)") {
-        ms.cmd = Some(Cmd::Inset);
-    }
-    if item(ui, "Duplicate  (Shift+D)") {
-        ms.cmd = Some(Cmd::Duplicate);
-    }
-    if item(ui, "Loop Cut  (Ctrl+R)") {
-        ms.op_loop_cut();
-    }
-    if item(ui, "Fill  (F)") {
-        ms.op_fill();
-    }
-    if item(ui, "Dissolve Edges  (Ctrl+X)") {
-        ms.op_dissolve();
-    }
-    if item(ui, "Delete  (X)") {
-        ms.op_delete();
+    ui.label(RichText::new(format!("{title} menu")).weak().small());
+    ui.separator();
+    let mut it = |ui: &mut egui::Ui, act: Act, name: &str, key: &str| {
+        menu::item(ui, ms, prefs, act, name, key, &mut out);
+    };
+    match ms.mode {
+        SelMode::Vertex => {
+            it(ui, Act::Extrude, "Extrude", "E");
+            it(ui, Act::MergeCenter, "Merge at center", "M");
+            it(ui, Act::Fill, "Fill", "F");
+            it(ui, Act::SmoothVerts, "Smooth vertices", "");
+            it(ui, Act::SnapGrid, "Snap to grid", "");
+            ui.separator();
+            it(ui, Act::Delete, "Delete vertices", "X");
+        }
+        SelMode::Edge => {
+            it(ui, Act::Extrude, "Extrude", "E");
+            it(ui, Act::LoopCut, "Loop cut", "Ctrl+R");
+            it(ui, Act::Dissolve, "Dissolve edges", "Ctrl+X");
+            it(ui, Act::Bridge, "Bridge edge loops", "");
+            it(ui, Act::SelectRing, "Select edge ring", "");
+            it(ui, Act::SubdivideFlat, "Subdivide", "");
+            it(ui, Act::Fill, "Fill", "F");
+            ui.separator();
+            it(ui, Act::Delete, "Delete edges", "X");
+        }
+        SelMode::Face => {
+            it(ui, Act::Extrude, "Extrude", "E");
+            it(ui, Act::Inset, "Inset", "I");
+            it(ui, Act::Duplicate, "Duplicate", "Shift+D");
+            it(ui, Act::SubdivideFlat, "Subdivide", "");
+            it(ui, Act::Poke, "Poke faces", "");
+            it(ui, Act::Triangulate, "Triangulate", "");
+            it(ui, Act::FlipNormals, "Flip normals", "");
+            it(ui, Act::Solidify, "Solidify", "");
+            ui.separator();
+            it(ui, Act::Delete, "Delete faces", "X");
+        }
     }
     ui.separator();
-    if item(ui, "Merge at Center  (M)") {
-        ms.op_merge_center();
-    }
-    if item(ui, "Subdivide") {
-        ms.op_subdivide();
-    }
-    if item(ui, "Flip Normals") {
-        ms.op_flip();
-    }
-    if item(ui, "Select Linked  (L)") {
-        ms.select_linked();
-    }
-    if item(ui, "Select All  (A)") {
-        ms.select_all();
+    ui.menu_button("Select", |ui| {
+        it(ui, Act::SelectAll, "All", "A");
+        it(ui, Act::SelectNone, "None", "Alt+A");
+        it(ui, Act::SelectInvert, "Invert", "Ctrl+I");
+        it(ui, Act::SelectLinked, "Linked", "L");
+    });
+    if let Some(a) = out {
+        todo.push(a);
     }
 }
 
-fn modal_input(ui: &egui::Ui, ms: &mut ModelState, cam: &Cam, mouse: Vec2, ctrl: bool, resp: &egui::Response) {
+/// Shift+A / shelf "Add" button: small popup at the mouse position.
+fn add_popup(ctx: &egui::Context, prefs: &mut MPrefs, todo: &mut Vec<Act>) {
+    let Some(pos) = prefs.add_menu else { return };
+    let mut close = false;
+    let area = egui::Area::new(egui::Id::new("mdl_add_popup"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(pos)
+        .show(ctx, |ui| {
+            egui::Frame::menu(ui.style()).show(ui, |ui| {
+                ui.set_min_width(130.0);
+                ui.label(RichText::new("Add").weak().small());
+                for (k, n) in [
+                    (PrimKind::Cube, "Cube"),
+                    (PrimKind::Grid, "Grid"),
+                    (PrimKind::Sphere, "UV Sphere"),
+                    (PrimKind::Cylinder, "Cylinder"),
+                    (PrimKind::Cone, "Cone"),
+                    (PrimKind::Torus, "Torus"),
+                ] {
+                    if ui.button(n).clicked() {
+                        todo.push(Act::Add(k));
+                        close = true;
+                    }
+                }
+            });
+        });
+    let outside = ctx.input(|i| i.pointer.any_pressed())
+        && ctx.input(|i| i.pointer.interact_pos()).map_or(false, |p| !area.response.rect.contains(p));
+    if close || outside || ctx.input(|i| i.key_pressed(Key::Escape)) {
+        prefs.add_menu = None;
+    }
+}
+
+fn modal_input(
+    ui: &egui::Ui,
+    ms: &mut ModelState,
+    cam: &Cam,
+    mouse: Vec2,
+    ctrl: bool,
+    resp: &egui::Response,
+    drag_mode: bool,
+) {
     ms.update_modal(cam, mouse, ctrl);
 
     let typed: Vec<String> = ui.input(|i| {
@@ -743,7 +458,8 @@ fn modal_input(ui: &egui::Ui, ms: &mut ModelState, cam: &Cam, mouse: Vec2, ctrl:
     if n {
         ms.toggle_constraint(Constraint::Normal);
     }
-    if enter || resp.clicked_by(PointerButton::Primary) {
+    let released = drag_mode && ui.input(|i| i.pointer.primary_released());
+    if enter || released || (!drag_mode && resp.clicked_by(PointerButton::Primary)) {
         ms.confirm_modal();
     } else if esc || resp.clicked_by(PointerButton::Secondary) {
         ms.cancel_modal();
@@ -751,7 +467,7 @@ fn modal_input(ui: &egui::Ui, ms: &mut ModelState, cam: &Cam, mouse: Vec2, ctrl:
 }
 
 /// خروجی true یعنی Tab (بازگشت به Game Engine)
-fn hotkeys(ui: &egui::Ui, ms: &mut ModelState, mouse: Vec2) -> bool {
+fn hotkeys(ui: &egui::Ui, ms: &mut ModelState, mouse: Vec2, prefs: &mut MPrefs) -> bool {
     let hit = |m: Modifiers, k: Key| ui.input_mut(|i| i.consume_key(m, k));
 
     if hit(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) || hit(Modifiers::COMMAND, Key::Y) {
@@ -759,7 +475,7 @@ fn hotkeys(ui: &egui::Ui, ms: &mut ModelState, mouse: Vec2) -> bool {
     } else if hit(Modifiers::COMMAND, Key::Z) {
         ms.undo();
     } else if hit(Modifiers::COMMAND, Key::R) {
-        ms.op_loop_cut();
+        ms.op_loop_cut_at(mouse);
     } else if hit(Modifiers::COMMAND, Key::I) {
         ms.select_invert();
     } else if hit(Modifiers::COMMAND, Key::X) {
@@ -770,6 +486,8 @@ fn hotkeys(ui: &egui::Ui, ms: &mut ModelState, mouse: Vec2) -> bool {
         ms.xray = !ms.xray;
     } else if hit(Modifiers::SHIFT, Key::N) {
         ms.op_recalc();
+    } else if hit(Modifiers::SHIFT, Key::A) {
+        prefs.add_menu = Some(p2(mouse));
     } else if hit(Modifiers::SHIFT, Key::D) {
         run_cmd(ms, Cmd::Duplicate, mouse);
     } else if hit(Modifiers::NONE, Key::Tab) {
@@ -797,10 +515,13 @@ fn hotkeys(ui: &egui::Ui, ms: &mut ModelState, mouse: Vec2) -> bool {
     } else if hit(Modifiers::NONE, Key::M) {
         ms.op_merge_center();
     } else if hit(Modifiers::NONE, Key::G) {
+        prefs.tool = None;
         run_cmd(ms, Cmd::Grab, mouse);
     } else if hit(Modifiers::NONE, Key::R) {
+        prefs.tool = None;
         run_cmd(ms, Cmd::Rotate, mouse);
     } else if hit(Modifiers::NONE, Key::S) {
+        prefs.tool = None;
         run_cmd(ms, Cmd::Scale, mouse);
     } else if hit(Modifiers::NONE, Key::E) {
         run_cmd(ms, Cmd::Extrude, mouse);
@@ -808,6 +529,51 @@ fn hotkeys(ui: &egui::Ui, ms: &mut ModelState, mouse: Vec2) -> bool {
         run_cmd(ms, Cmd::Inset, mouse);
     }
     false
+}
+
+// =====================================================================
+//  Viewport text
+// =====================================================================
+
+/// Key hints shown in the status bar (they change with what the user is doing).
+fn hint_text(ms: &ModelState) -> String {
+    if let Some(m) = &ms.modal {
+        let what = match m.kind {
+            ModalKind::Grab => "Move",
+            ModalKind::Rotate => "Rotate",
+            ModalKind::Scale => "Scale",
+            ModalKind::Inset => "Inset",
+        };
+        format!("{what}: move mouse · X Y Z axis · type a value · hold Ctrl to snap · Enter confirm · Esc cancel")
+    } else if ms.mesh.sel_v.is_empty() {
+        "Click select · drag box · Shift add · Alt+Click loop · A all · Shift+A add · F3 search".to_string()
+    } else {
+        "G move · R rotate · S scale · E extrude · I inset · Ctrl+R loop cut · X delete · F3 search".to_string()
+    }
+}
+
+/// Small text in the corner of the viewport (like Blender's "User Perspective").
+fn draw_corner_info(p: &Painter, ms: &ModelState, rect: Rect, prefs: &MPrefs) {
+    if !prefs.stats {
+        return;
+    }
+    let txt = Color32::from_rgba_unmultiplied(235, 235, 235, 215);
+    let dim = Color32::from_rgba_unmultiplied(205, 205, 205, 150);
+    let proj = if ms.ortho { "User Orthographic" } else { "User Perspective" };
+    p.text(rect.left_top() + vec2(12.0, 10.0), Align2::LEFT_TOP, proj, FontId::proportional(13.0), txt);
+    let mode = match ms.mode {
+        SelMode::Vertex => "Vertex",
+        SelMode::Edge => "Edge",
+        SelMode::Face => "Face",
+    };
+    let name = if ms.target.is_some() { ms.target_name.clone() } else { "Scratch mesh".to_string() };
+    p.text(
+        rect.left_top() + vec2(12.0, 28.0),
+        Align2::LEFT_TOP,
+        format!("({mode}) {name}"),
+        FontId::proportional(12.0),
+        dim,
+    );
 }
 
 // =====================================================================
@@ -883,6 +649,8 @@ fn draw_solid(p: &Painter, m: &EditMesh, cam: &Cam, o: &SolidOpts, sel: Option<&
     let mut mesh = egui::Mesh::default();
     let mut selm = egui::Mesh::default();
     let sel_col = Color32::from_rgba_unmultiplied(255, 150, 40, 100);
+    let mut pbuf: Vec<Vec3> = Vec::new();
+    let mut tbuf: Vec<u32> = Vec::new();
     for (_, fi) in order {
         let f = &m.faces[fi as usize];
         if f.len() < 3 || f.iter().any(|&v| proj[v as usize].is_none()) {
@@ -904,18 +672,14 @@ fn draw_solid(p: &Painter, m: &EditMesh, cam: &Cam, o: &SolidOpts, sel: Option<&
             };
             mesh.colored_vertex(p2(proj[v as usize].unwrap()), c);
         }
-        for i in 1..f.len() as u32 - 1 {
-            mesh.add_triangle(b0, b0 + i, b0 + i + 1);
-        }
+        tri_face(&mut mesh, b0, m, f, &mut pbuf, &mut tbuf);
         if let Some(s) = sel {
             if s.contains(&fi) {
                 let b1 = selm.vertices.len() as u32;
                 for &v in f {
                     selm.colored_vertex(p2(proj[v as usize].unwrap()), sel_col);
                 }
-                for i in 1..f.len() as u32 - 1 {
-                    selm.add_triangle(b1, b1 + i, b1 + i + 1);
-                }
+                tri_face(&mut selm, b1, m, f, &mut pbuf, &mut tbuf);
             }
         }
     }
@@ -923,9 +687,30 @@ fn draw_solid(p: &Painter, m: &EditMesh, cam: &Cam, o: &SolidOpts, sel: Option<&
     p.add(Shape::mesh(selm));
 }
 
+/// Adds the triangles of face `f` to `mesh` (its corner vertices start at `base`).
+/// Ear clipping, so concave polygons are filled correctly.
+fn tri_face(
+    mesh: &mut egui::Mesh,
+    base: u32,
+    m: &crate::modeling::mesh::EditMesh,
+    f: &[u32],
+    pbuf: &mut Vec<Vec3>,
+    tbuf: &mut Vec<u32>,
+) {
+    pbuf.clear();
+    pbuf.extend(f.iter().map(|&v| m.verts[v as usize]));
+    tbuf.clear();
+    ear_clip(pbuf, tbuf);
+    for t in tbuf.chunks_exact(3) {
+        mesh.add_triangle(base + t[0], base + t[1], base + t[2]);
+    }
+}
+
 fn draw_sel_faces(p: &Painter, ms: &ModelState) {
     let mut selm = egui::Mesh::default();
     let c = Color32::from_rgba_unmultiplied(255, 150, 40, 90);
+    let mut pbuf: Vec<Vec3> = Vec::new();
+    let mut tbuf: Vec<u32> = Vec::new();
     for &fi in &ms.mesh.sel_f {
         let f = &ms.mesh.faces[fi as usize];
         if !ms.front[fi as usize] || f.iter().any(|&v| ms.proj[v as usize].is_none()) {
@@ -935,9 +720,7 @@ fn draw_sel_faces(p: &Painter, ms: &ModelState) {
         for &v in f {
             selm.colored_vertex(p2(ms.proj[v as usize].unwrap()), c);
         }
-        for i in 1..f.len() as u32 - 1 {
-            selm.add_triangle(b, b + i, b + i + 1);
-        }
+        tri_face(&mut selm, b, &ms.mesh, f, &mut pbuf, &mut tbuf);
     }
     p.add(Shape::mesh(selm));
 }
@@ -1108,7 +891,7 @@ fn draw_scene(p: &Painter, ms: &ModelState, gs: &GameState, cam: &Cam) {
     }
 }
 
-fn draw_overlay(p: &Painter, ms: &ModelState, cam: &Cam, rect: Rect, mouse: Vec2) {
+fn draw_overlay(p: &Painter, ms: &ModelState, cam: &Cam, _rect: Rect, mouse: Vec2) {
     // مبدأ آبجکت و Cursor سه‌بعدی
     if let Some(o) = cam.project(Vec3::ZERO) {
         p.circle_filled(p2(o), 3.0, ORANGE);
@@ -1151,33 +934,87 @@ fn draw_overlay(p: &Painter, ms: &ModelState, cam: &Cam, rect: Rect, mouse: Vec2
         p.rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(255, 255, 255, 18));
         p.rect_stroke(r, 0.0, Stroke::new(1.0_f32, Color32::from_white_alpha(200)));
     }
+}
 
-    let label = Color32::from_rgba_unmultiplied(230, 230, 230, 200);
-    let mode = match ms.mode {
-        SelMode::Vertex => "Vertex",
-        SelMode::Edge => "Edge",
-        SelMode::Face => "Face",
-    };
-    p.text(
-        rect.left_top() + vec2(10.0, 8.0),
-        Align2::LEFT_TOP,
-        format!(
-            "Edit Mode • {mode}{}{}{}",
-            if ms.ortho { " • Ortho" } else { " • Persp" },
-            if ms.xray { " • X-Ray" } else { "" },
-            if ms.proportional { " • Proportional" } else { "" },
-        ),
-        FontId::proportional(12.0),
-        label,
-    );
-    p.text(
-        rect.left_bottom() + vec2(10.0, -8.0),
-        Align2::LEFT_BOTTOM,
-        "LMB select/box · Alt+LMB loop · RMB drag orbit / click menu · MMB pan · G R S · E I ⇧D F · Tab back to scene",
-        FontId::proportional(11.0),
-        label,
-    );
-    let _ = Align::Min;
+const GIZMO_AXES: [(Vec3, Constraint); 3] =
+    [(Vec3::X, Constraint::X), (Vec3::Y, Constraint::Y), (Vec3::Z, Constraint::Z)];
+
+fn gizmo_len(ms: &ModelState) -> f32 {
+    ms.cam.dist * 0.18
+}
+
+fn ring_points(c: Vec3, axis: Vec3, r: f32) -> Vec<Vec3> {
+    let h = if axis.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
+    let u = axis.cross(h).normalize();
+    let v = axis.cross(u);
+    (0..=48)
+        .map(|i| {
+            let a = i as f32 / 48.0 * std::f32::consts::TAU;
+            c + (u * a.cos() + v * a.sin()) * r
+        })
+        .collect()
+}
+
+/// کدام دسته‌ی گیزمو زیر موس است؟
+fn gizmo_pick(ms: &ModelState, cam: &Cam, kind: ModalKind, mouse: Vec2) -> Option<Constraint> {
+    let c = ms.mesh.median();
+    let l = gizmo_len(ms);
+    let o = cam.project(c)?;
+    let mut best: (f32, Option<Constraint>) = (9.0, None);
+    for (axis, con) in GIZMO_AXES {
+        let d = if kind == ModalKind::Rotate {
+            let pts: Vec<Vec2> = ring_points(c, axis, l * 0.9)
+                .iter()
+                .filter_map(|&q| cam.project(q))
+                .collect();
+            pts.windows(2)
+                .map(|w| dist_seg(mouse, w[0], w[1]))
+                .fold(f32::MAX, f32::min)
+        } else {
+            match cam.project(c + axis * l) {
+                Some(t) => dist_seg(mouse, o, t),
+                None => continue,
+            }
+        };
+        if d < best.0 {
+            best = (d, Some(con));
+        }
+    }
+    best.1
+}
+
+fn draw_gizmo(p: &Painter, ms: &ModelState, cam: &Cam, kind: ModalKind, mouse: Vec2) {
+    let c = ms.mesh.median();
+    let l = gizmo_len(ms);
+    let Some(o) = cam.project(c) else { return };
+    let hot = gizmo_pick(ms, cam, kind, mouse);
+    for (i, (axis, con)) in GIZMO_AXES.into_iter().enumerate() {
+        let on = hot == Some(con);
+        let col = if on { Color32::WHITE } else { AXIS_COL[i] };
+        let st = Stroke::new(if on { 3.5 } else { 2.5 }, col);
+        if kind == ModalKind::Rotate {
+            let pts: Vec<Pos2> = ring_points(c, axis, l * 0.9)
+                .iter()
+                .filter_map(|&q| cam.project(q))
+                .map(p2)
+                .collect();
+            p.add(Shape::line(pts, st));
+        } else if let Some(t) = cam.project(c + axis * l) {
+            p.line_segment([p2(o), p2(t)], st);
+            if kind == ModalKind::Grab {
+                let d = (t - o).normalize_or_zero();
+                let n = Vec2::new(-d.y, d.x);
+                p.add(Shape::convex_polygon(
+                    vec![p2(t + d * 12.0), p2(t + n * 5.0), p2(t - n * 5.0)],
+                    col,
+                    Stroke::NONE,
+                ));
+            } else {
+                p.rect_filled(Rect::from_center_size(p2(t), egui::vec2(10.0, 10.0)), 1.0, col);
+            }
+        }
+    }
+    p.circle_filled(p2(o), 4.0, Color32::WHITE);
 }
 
 fn draw_nav(p: &Painter, cam: &Cam, rect: Rect) {

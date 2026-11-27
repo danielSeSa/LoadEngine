@@ -93,3 +93,9 @@ core.*
 node_modules/
 __pycache__/
 *.pyc
+
+# ============================================================
+#  User-specific Editor Configuration
+# ============================================================
+loadengine_editor.cfg
+loadengine_workspaces.cfg

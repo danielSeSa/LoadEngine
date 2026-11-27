@@ -39,7 +39,9 @@ const PALETTE: [[u8; 3]; 16] = [
 ];
 
 pub fn draw(ctx: &egui::Context, app: &mut AppState) {
-    let AppState { image_editor: ed, game: gs, modeling, .. } = app;
+    let AppState { image_editor, game: gs, modeling, .. } = app;
+    let Some(ed) = image_editor.as_mut() else { return };
+    let model_target = modeling.as_ref().and_then(|m| m.target);
 
     // Drop display textures of documents that were closed.
     for id in ed.closed_ids.drain(..) {
@@ -51,7 +53,7 @@ pub fn draw(ctx: &egui::Context, app: &mut AppState) {
     if !modal {
         hotkeys(ctx, ed);
     }
-    top_panel(ctx, ed, gs, modeling.target, modal);
+    top_panel(ctx, ed, gs, model_target, modal);
     status_bar(ctx, ed);
     tools_panel(ctx, ed, modal);
     side_panel(ctx, ed, modal);

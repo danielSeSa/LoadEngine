@@ -10,7 +10,6 @@ pub enum Level {
 pub struct LogEntry {
     pub level: Level,
     pub text: String,
-    /// اگر وجود داشته باشد، کلیک روی پیام به این (خط، ستون) می‌رود
     pub goto: Option<(usize, usize)>,
 }
 
@@ -20,6 +19,8 @@ pub struct Console {
     pub show_warn: bool,
     pub show_error: bool,
     pub auto_scroll: bool,
+    /// Text filter typed in the console toolbar.
+    pub filter: String,
 }
 
 impl Console {
@@ -30,6 +31,7 @@ impl Console {
             show_warn: true,
             show_error: true,
             auto_scroll: true,
+            filter: String::new(),
         }
     }
 
@@ -55,6 +57,10 @@ impl Console {
     }
     pub fn error(&mut self, t: impl Into<String>) {
         self.push(Level::Error, t, None);
+    }
+
+    pub fn as_text(&self) -> String {
+        self.entries.iter().map(|e| e.text.as_str()).collect::<Vec<_>>().join("\n")
     }
 
     pub fn clear(&mut self) {

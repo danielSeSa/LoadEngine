@@ -1,6 +1,8 @@
 //! GPU scene rendering. The UI only fills a `SceneRequest`;
 //! `gpu::SceneRenderer` turns it into pixels.
 
+//render folder
+
 pub mod build;
 pub mod gpu;
 
@@ -96,6 +98,8 @@ pub struct Link {
     pub req: SceneRequest,
     pub draw_calls: u32,
     pub tris: u32,
+    /// true while the GPU renderer exists (it only exists while the Game Engine is on)
+    pub gpu_ready: bool,
     scratch: Vec<(Primitive, u32, InstanceRaw)>,
 }
 
@@ -107,6 +111,7 @@ impl Link {
             req: SceneRequest::default(),
             draw_calls: 0,
             tris: 0,
+            gpu_ready: false,
             scratch: Vec::new(),
         }
     }

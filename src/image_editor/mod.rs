@@ -1,4 +1,5 @@
 //! 2D raster / texture editor workspace: pure state and input handling (no egui).
+//image_editor folder
 
 pub mod canvas;
 pub mod filters;

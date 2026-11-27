@@ -8,7 +8,7 @@ use glam::Vec3;
 use wgpu::util::DeviceExt;
 
 use super::{InstanceRaw, SceneRequest};
-use crate::game::mesh::{Mesh, MeshLib, Primitive};
+use crate::game::mesh::{ear_clip, Mesh, MeshLib, Primitive};
 use crate::game::texture::TextureLib;
 use crate::game::{LightKind, Shading};
 
@@ -178,6 +178,8 @@ fn tessellate(m: &Mesh) -> (Vec<Vertex>, Vec<u32>, Vec<u32>) {
     let mut tris: Vec<u32> = Vec::with_capacity(corners * 2);
     let mut lines: Vec<u32> = Vec::with_capacity(corners * 2);
     let mut seen: HashSet<(u32, u32)> = HashSet::with_capacity(corners);
+    let mut pbuf: Vec<Vec3> = Vec::new();
+    let mut tbuf: Vec<u32> = Vec::new();
 
     for (fi, f) in m.faces.iter().enumerate() {
         let fnn = fnorm[fi].normalize_or_zero();
@@ -203,11 +205,16 @@ fn tessellate(m: &Mesh) -> (Vec<Vertex>, Vec<u32>, Vec<u32>) {
             verts.push(Vertex { pos: m.verts[vi].to_array(), nrm: n.to_array() });
         }
         let k = f.len() as u32;
-        for i in 1..k - 1 {
+        // Ear clipping: concave polygons render correctly (a plain fan would not).
+        pbuf.clear();
+        pbuf.extend(f.iter().map(|&i| m.verts[i]));
+        tbuf.clear();
+        ear_clip(&pbuf, &mut tbuf);
+        for t in tbuf.chunks_exact(3) {
             if flip[fi] {
-                tris.extend_from_slice(&[base, base + i + 1, base + i]);
+                tris.extend_from_slice(&[base + t[0], base + t[2], base + t[1]]);
             } else {
-                tris.extend_from_slice(&[base, base + i, base + i + 1]);
+                tris.extend_from_slice(&[base + t[0], base + t[1], base + t[2]]);
             }
         }
         for i in 0..k {
@@ -512,6 +519,7 @@ pub struct RenderResult {
     pub resized: bool,
     pub tris: u32,
     pub draw_calls: u32,
+    pub redrawn: bool,
 }
 
 pub struct SceneRenderer {
@@ -890,7 +898,7 @@ impl SceneRenderer {
         let globals = Self::globals(req);
         let hash = self.hash_request(req, &globals);
         if !resized && self.has_frame && hash == self.last_hash {
-            return RenderResult { resized: false, tris, draw_calls: calls };
+            return RenderResult { resized: false, redrawn: false, tris, draw_calls: calls };
         }
         self.last_hash = hash;
         self.has_frame = true;
@@ -1037,6 +1045,6 @@ impl SceneRenderer {
             }
         }
 
-        RenderResult { resized, tris, draw_calls: calls }
+        RenderResult { resized, redrawn: true, tris, draw_calls: calls }
     }
 }
