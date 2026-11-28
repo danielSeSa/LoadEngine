@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:ff9628,100:4b7df5&height=200&section=header&text=LoadEngine&fontSize=70&fontColor=ffffff&animation=fadeIn&fontAlignY=38&desc=Game%20Engine%20%C2%B7%20Mesh%20Modeler%20%C2%B7%20Code%20Editor%20%E2%80%94%20in%20one%20Rust%20app&descAlignY=60&descSize=18" alt="LoadEngine banner"/>
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:9b1c31,100:4b7df5&height=200&section=header&text=LoadEngine&fontSize=70&fontColor=ffffff&animation=fadeIn&fontAlignY=38&desc=Game%20Engine%20%C2%B7%20Mesh%20Modeler%20%C2%B7%20Image%20Editor%20%C2%B7%20Code%20Editor%20%E2%80%94%20in%20one%20Rust%20app&descAlignY=60&descSize=18" alt="LoadEngine banner"/>
 
 <a href="https://git.io/typing-svg"><img src="https://readme-typing-svg.demolab.com?font=Fira+Code&weight=600&size=20&pause=1200&color=FF9628&center=true&vCenter=true&width=700&lines=Built+with+Rust+%F0%9F%A6%80;Compose+scenes+and+hit+Play+%F0%9F%8E%AE;Shape+meshes+inside+the+engine+%F0%9F%A7%8A;Model+it.+See+it+live.+Play+it+%E2%9A%A1;Source-available.+Free+to+create.+Built+to+extend." alt="Typing animation"/></a>
 <br/>
