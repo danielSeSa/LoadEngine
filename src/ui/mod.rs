@@ -1,11 +1,14 @@
-//ui folder
+// ui folder
 
 pub mod editor;
 pub mod game_engine;
+pub mod game_menu;
 pub mod image_editor;
+pub mod inspector2d;
 pub mod launcher;
 pub mod modeling;
 pub mod viewport;
+pub mod viewport2d;
 
 use egui::{Id, TextureHandle};
 

@@ -1,9 +1,12 @@
 //game folder
 
+pub mod gui;
 pub mod mesh;
+pub mod scene_io;
 pub mod texture;
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use mesh::{MeshLib, Primitive};
@@ -39,6 +42,55 @@ pub enum Component {
     Script { path: String },
     Spin { speed: f32 },
     Rigidbody { gravity: bool, bounce: f32 },
+    /// 2D image (optionally a sprite sheet). `tex` 0 = plain colored square.
+    Sprite {
+        tex: u32,
+        color: [f32; 4],
+        size: [f32; 2],
+        cols: u32,
+        rows: u32,
+        frame: u32,
+        fps: f32,
+        flip_x: bool,
+        flip_y: bool,
+        layer: i32,
+    },
+    // 2D tile grid. Tile values are tileset index + 1 (0 = empty).
+    Tilemap { tex: u32, cols: u32, rows: u32, width: u32, height: u32, cell: f32, layer: i32, tiles: Vec<u16> },
+    
+    Shape2D {
+        kind: ShapeKind2D,
+        color: [f32; 4],
+        size: [f32; 2],
+    },
+    //  (Panel)
+    UIPanel {
+        color: [f32; 4],
+        size: [f32; 2],
+        border_radius: f32,
+    },
+    //  (Button)
+    UIButton {
+        text: String,
+        bg_color: [f32; 4],
+        text_color: [f32; 4],
+        size: [f32; 2],
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ShapeKind2D {
+    Rectangle,
+    Circle,
+}
+
+impl ShapeKind2D {
+    pub fn name(self) -> &'static str {
+        match self {
+            ShapeKind2D::Rectangle => "Rectangle",
+            ShapeKind2D::Circle => "Circle",
+        }
+    }
 }
 
 impl Component {
@@ -51,6 +103,11 @@ impl Component {
             Component::Script { .. } => "Script",
             Component::Spin { .. } => "Spin",
             Component::Rigidbody { .. } => "Rigidbody",
+            Component::Sprite { .. } => "Sprite",
+            Component::Tilemap { .. } => "Tilemap",
+            Component::Shape2D { .. } => "2D Shape",
+            Component::UIPanel { .. } => "UI Panel",
+            Component::UIButton { .. } => "UI Button",
         }
     }
 
@@ -63,6 +120,11 @@ impl Component {
             Component::Script { .. } => "📜",
             Component::Spin { .. } => "⟳",
             Component::Rigidbody { .. } => "⚙",
+            Component::Sprite { .. } => "🖼",
+            Component::Tilemap { .. } => "▦",
+            Component::Shape2D { .. } => "█",
+            Component::UIPanel { .. } => "▣",
+            Component::UIButton { .. } => "🔘",
         }
     }
 
@@ -75,7 +137,31 @@ impl Component {
             Component::Script { path: String::new() },
             Component::Spin { speed: 45.0 },
             Component::Rigidbody { gravity: true, bounce: 0.4 },
+            Component::default_sprite(),
+            Component::default_tilemap(),
+            Component::Shape2D { kind: ShapeKind2D::Rectangle, color: [0.2, 0.6, 1.0, 1.0], size: [1.0, 1.0] },
+            Component::UIPanel { color: [0.15, 0.15, 0.2, 0.9], size: [3.0, 2.0], border_radius: 4.0 },
+            Component::UIButton { text: "Button".to_string(), bg_color: [0.3, 0.3, 0.35, 1.0], text_color: [1.0, 1.0, 1.0, 1.0], size: [2.0, 0.8] },
         ]
+    }
+
+    pub fn default_sprite() -> Component {
+        Component::Sprite {
+            tex: 0,
+            color: [1.0, 1.0, 1.0, 1.0],
+            size: [1.0, 1.0],
+            cols: 1,
+            rows: 1,
+            frame: 0,
+            fps: 0.0,
+            flip_x: false,
+            flip_y: false,
+            layer: 0,
+        }
+    }
+
+    pub fn default_tilemap() -> Component {
+        Component::Tilemap { tex: 0, cols: 4, rows: 4, width: 20, height: 12, cell: 1.0, layer: -1, tiles: vec![0; 240] }
     }
 }
 
@@ -128,6 +214,8 @@ impl Entity {
             match c {
                 Component::Camera { .. } => return "📷",
                 Component::Light { .. } => return "💡",
+                Component::Sprite { .. } => return "🖼",
+                Component::Tilemap { .. } => return "▦",
                 _ => {}
             }
         }
@@ -146,6 +234,18 @@ pub struct Scene {
 }
 
 impl Scene {
+    pub fn empty() -> Self {
+        Scene { entities: Vec::new(), next_id: 1 }
+    }
+
+    /// Starting point for a 2D game: a camera and one sprite.
+    pub fn new_2d() -> Self {
+        let mut s = Scene::empty();
+        s.spawn("Main Camera", vec![Component::Camera { fov: 60.0 }], Vec3::new(0.0, 0.0, 10.0));
+        s.spawn("Sprite", vec![Component::default_sprite()], Vec3::ZERO);
+        s
+    }
+
     pub fn demo() -> Self {
         let mut s = Scene { entities: Vec::new(), next_id: 1 };
 
@@ -497,6 +597,12 @@ pub struct GameState {
     vel: HashMap<EntityId, f32>,
     pub edit_request: Option<EntityId>,
     next_model: u32,
+    /// 2D scene (sprites, tilemaps) instead of a 3D scene.
+    pub mode2d: bool,
+    pub scene_path: Option<PathBuf>,
+    /// Scene as it was last saved / opened (used to show "unsaved changes").
+    pub saved: Option<Scene>,
+    pub gui: gui::GameUi,
 }
 
 impl GameState {
@@ -530,7 +636,12 @@ impl GameState {
             vel: HashMap::new(),
             edit_request: None,
             next_model: 1,
+            mode2d: false,
+            scene_path: None,
+            saved: None,
+            gui: gui::GameUi::new(),
         };
+        gs.saved = Some(gs.scene.clone());
         gs.log("LoadEngine ready. Press Ctrl+P to play the scene.");
         gs
     }
@@ -669,7 +780,14 @@ impl GameState {
 
     pub fn create(&mut self, name: &str, comps: Vec<Component>, parent: Option<EntityId>) -> EntityId {
         let t = self.cam.target;
-        let pos = if parent.is_some() { Vec3::ZERO } else { Vec3::new(t.x.round(), t.y, t.z.round()) };
+        let c2 = &self.gui.cam2d;
+        let pos = if parent.is_some() {
+            Vec3::ZERO
+        } else if self.mode2d {
+            Vec3::new(c2.pos[0].round(), c2.pos[1].round(), 0.0)
+        } else {
+            Vec3::new(t.x.round(), t.y, t.z.round())
+        };
         let id = self.scene.spawn(name, comps, pos);
         if let Some(e) = self.scene.get_mut(id) {
             e.parent = parent;
@@ -713,6 +831,11 @@ impl GameState {
     pub fn focus(&mut self, id: EntityId) {
         if self.scene.get(id).is_some() {
             let w = self.scene.world_matrix(id);
+            if self.mode2d {
+                let p = w.transform_point3(Vec3::ZERO);
+                self.gui.cam2d.pos = [p.x, p.y];
+                return;
+            }
             self.cam.target = w.transform_point3(Vec3::ZERO);
             let (s, _, _) = w.to_scale_rotation_translation();
             self.cam.dist = (s.max_element() * 3.0).clamp(3.0, 40.0);
@@ -781,6 +904,7 @@ impl GameState {
             return;
         }
         self.time += dt;
+        let two_d = self.mode2d;
         for e in self.scene.entities.iter_mut() {
             if !e.active {
                 continue;
@@ -789,7 +913,11 @@ impl GameState {
                 Component::Mesh { prim, .. } => Some(*prim),
                 _ => None,
             });
-            let half = match prim {
+            let sprite_half = e.components.iter().find_map(|c| match c {
+                Component::Sprite { size, .. } => Some(0.5 * size[1] * e.scale.y.abs()),
+                _ => None,
+            });
+            let half = if let Some(h) = sprite_half { h } else { match prim {
                 Some(Primitive::Plane) | None => 0.0,
                 Some(p @ Primitive::Custom(_)) => {
                     let lo = self
@@ -802,11 +930,15 @@ impl GameState {
                     if lo == f32::MAX { 0.0 } else { -lo * e.scale.y }
                 }
                 Some(_) => 0.5 * e.scale.y,
-            };
+            } };
             for c in e.components.iter() {
                 match c {
                     Component::Spin { speed } => {
-                        e.rot.y = (e.rot.y + speed * dt).rem_euclid(360.0);
+                        if two_d {
+                            e.rot.z = (e.rot.z + speed * dt).rem_euclid(360.0);
+                        } else {
+                            e.rot.y = (e.rot.y + speed * dt).rem_euclid(360.0);
+                        }
                     }
                     Component::Rigidbody { gravity, bounce } if e.parent.is_none() => {
                         let v = self.vel.entry(e.id).or_insert(0.0);

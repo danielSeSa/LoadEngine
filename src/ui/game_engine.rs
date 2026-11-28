@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use egui::{Align, Color32, Key, Modifiers, RichText};
 use glam::Vec3;
 
-use super::viewport;
+use super::{game_menu, inspector2d, viewport, viewport2d};
 use crate::render::Link;
 use crate::game::mesh::Primitive;
 use crate::game::{
@@ -16,18 +16,17 @@ use crate::state::AppState;
 // =====================================================================
 
 pub fn draw(ctx: &egui::Context, app: &mut AppState) {
-    // The script list comes from the Code Editor; it is empty while that workspace is off.
-    let scripts: Vec<PathBuf> = app
-        .editor
-        .as_ref()
-        .map(|ed| {
-            ed.files
-                .iter()
-                .filter(|p| p.extension().map_or(false, |e| e == "les"))
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default();
+    // Scripts come from the Code Editor when it is on, otherwise from a light scan of scripts/.
+    let now = ctx.input(|i| i.time);
+    let scripts: Vec<PathBuf> = match app.editor.as_ref() {
+        Some(ed) => ed
+            .files
+            .iter()
+            .filter(|p| p.extension().map_or(false, |e| e == "les"))
+            .cloned()
+            .collect(),
+        None => app.game.gui.scripts_fallback(now),
+    };
     let mut open_script: Option<PathBuf> = None;
 
     let dt = ctx.input(|i| i.stable_dt).min(0.05);
@@ -40,14 +39,28 @@ pub fn draw(ctx: &egui::Context, app: &mut AppState) {
     }
     gs.begin_frame();
     hotkeys(ctx, gs);
+    game_menu::shortcuts(ctx, gs);
 
+    game_menu::menu_bar(ctx, gs);
     toolbar(ctx, gs, link);
-    bottom_panel(ctx, gs, &scripts, &mut open_script);
-    hierarchy(ctx, gs);
-    inspector(ctx, gs, &scripts, &mut open_script);
-    egui::CentralPanel::default()
-        .frame(egui::Frame::none())
-        .show(ctx, |ui| viewport::show(ui, gs, link));
+    game_menu::status_bar(ctx, gs, link);
+    if gs.gui.show_bottom {
+        bottom_panel(ctx, gs, &scripts, &mut open_script);
+    }
+    if gs.gui.show_hierarchy {
+        hierarchy(ctx, gs);
+    }
+    if gs.gui.show_inspector {
+        inspector(ctx, gs, &scripts, &mut open_script);
+    }
+    egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
+        if gs.mode2d {
+            viewport2d::show(ui, gs);
+        } else {
+            viewport::show(ui, gs, link);
+        }
+    });
+    game_menu::dialogs(ctx, gs);
 
     gs.step(dt);
     gs.commit(down);
@@ -152,22 +165,26 @@ fn toolbar(ctx: &egui::Context, gs: &mut GameState, link: &mut Link) {
             ui.separator();
             ui.checkbox(&mut gs.snap, "🧲 Snap");
             ui.checkbox(&mut gs.show_grid, "▦ Grid");
-            egui::ComboBox::from_id_source("shading_mode")
-                .selected_text(gs.shading.label())
-                .show_ui(ui, |ui| {
-                    for s in Shading::ALL {
-                        ui.selectable_value(&mut gs.shading, s, s.label());
-                    }
-                });
+            if gs.mode2d {
+                ui.label(RichText::new("2D").strong().color(Color32::from_rgb(120, 190, 255)));
+            } else {
+                egui::ComboBox::from_id_source("shading_mode")
+                    .selected_text(gs.shading.label())
+                    .show_ui(ui, |ui| {
+                        for s in Shading::ALL {
+                            ui.selectable_value(&mut gs.shading, s, s.label());
+                        }
+                    });
 
-            ui.menu_button("⚙ Render", |ui| {
-                ui.label("Anti-aliasing");
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut link.settings.msaa, 1, "Off");
-                    ui.selectable_value(&mut link.settings.msaa, 4, "MSAA 4x");
+                ui.menu_button("⚙ Render", |ui| {
+                    ui.label("Anti-aliasing");
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut link.settings.msaa, 1, "Off");
+                        ui.selectable_value(&mut link.settings.msaa, 4, "MSAA 4x");
+                    });
+                    ui.add(egui::Slider::new(&mut link.settings.scale, 0.5..=1.0).text("Resolution scale"));
                 });
-                ui.add(egui::Slider::new(&mut link.settings.scale, 0.5..=1.0).text("Resolution scale"));
-            });
+            }
 
             ui.separator();
 
@@ -219,7 +236,6 @@ fn toolbar(ctx: &egui::Context, gs: &mut GameState, link: &mut Link) {
             }
 
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                ui.weak(format!("{} tris · {} draws", link.tris, link.draw_calls));
                 if gs.mode != PlayMode::Edit {
                     ui.weak(format!("{:.0} FPS", gs.fps));
                 }
@@ -232,11 +248,58 @@ fn toolbar(ctx: &egui::Context, gs: &mut GameState, link: &mut Link) {
 //  Create menu (shared)
 // =====================================================================
 
-fn create_menu(ui: &mut egui::Ui, gs: &mut GameState, parent: Option<EntityId>) {
+pub fn create_menu(ui: &mut egui::Ui, gs: &mut GameState, parent: Option<EntityId>) {
     if ui.button("◇ Empty").clicked() {
         gs.create("Empty", vec![], parent);
         ui.close_menu();
     }
+    ui.menu_button("🧩 2D Object", |ui| {
+        if ui.button("🖼 Sprite").clicked() {
+            gs.create_sprite(parent);
+            ui.close_menu();
+        }
+        if ui.button("▦ Tilemap").clicked() {
+            gs.create_tilemap(parent);
+            ui.close_menu();
+        }
+        if ui.button("█ 2D Shape").clicked() {
+            gs.create(
+                "2D Shape",
+                vec![Component::Shape2D {
+                    kind: crate::game::ShapeKind2D::Rectangle,
+                    color: [0.2, 0.6, 1.0, 1.0],
+                    size: [1.5, 1.5],
+                }],
+                parent,
+            );
+            ui.close_menu();
+        }
+        if ui.button("▣ UI Panel").clicked() {
+            gs.create(
+                "UI Panel",
+                vec![Component::UIPanel {
+                    color: [0.15, 0.15, 0.2, 0.9],
+                    size: [3.0, 2.0],
+                    border_radius: 4.0,
+                }],
+                parent,
+            );
+            ui.close_menu();
+        }
+        if ui.button("🔘 UI Button").clicked() {
+            gs.create(
+                "UI Button",
+                vec![Component::UIButton {
+                    text: "Button".to_string(),
+                    bg_color: [0.3, 0.3, 0.35, 1.0],
+                    text_color: [1.0, 1.0, 1.0, 1.0],
+                    size: [2.0, 0.8],
+                }],
+                parent,
+            );
+            ui.close_menu();
+        }
+    });
     ui.menu_button("📦 3D Object", |ui| {
         for p in Primitive::ALL {
             if ui.button(format!("{} {}", p.icon(), p.name())).clicked() {
@@ -633,6 +696,30 @@ fn inspector(
                                     ui.add(egui::Slider::new(bounce, 0.0..=1.0).text("Bounce"));
                                     ui.weak("Falls onto the ground (y = 0) in Play mode.");
                                 }
+                                Component::Sprite { .. } => {
+                                    inspector2d::sprite_ui(ui, &mut *comp, &tex_names, &mut gs.gui, eid, idx);
+                                }
+                                Component::Tilemap { .. } => {
+                                    inspector2d::tilemap_ui(
+                                        ui,
+                                        ctx,
+                                        &mut *comp,
+                                        &tex_names,
+                                        &mut gs.gui,
+                                        &gs.textures,
+                                        eid,
+                                        idx,
+                                    );
+                                }
+                                Component::Shape2D { .. } => {
+                                    inspector2d::shape2d_ui(ui, &mut *comp);
+                                }
+                                Component::UIPanel { .. } => {
+                                    inspector2d::ui_panel_ui(ui, &mut *comp);
+                                }
+                                Component::UIButton { .. } => {
+                                    inspector2d::ui_button_ui(ui, &mut *comp);
+                                }
                             }
                             if ui.small_button("🗑 Remove component").clicked() {
                                 remove = Some(idx);
@@ -671,6 +758,7 @@ fn bottom_panel(
     open: &mut Option<PathBuf>,
 ) {
     let mut attach: Option<String> = None;
+    let mut use_tex: Option<u32> = None;
 
     egui::TopBottomPanel::bottom("game_bottom")
         .resizable(true)
@@ -697,6 +785,24 @@ fn bottom_panel(
                         for p in Primitive::ALL {
                             if ui.button(format!("{} {}", p.icon(), p.name())).clicked() {
                                 gs.create_primitive(p, None);
+                            }
+                        }
+                    });
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("2D objects & images (click an image to use it on the selected Sprite / Tilemap)").weak());
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("🖼 Sprite").clicked() {
+                            gs.create_sprite(None);
+                        }
+                        if ui.button("▦ Tilemap").clicked() {
+                            gs.create_tilemap(None);
+                        }
+                        if ui.button("📂 Import image…").clicked() {
+                            gs.gui.request_import = true;
+                        }
+                        for (tid, name) in gs.textures.list() {
+                            if ui.selectable_label(false, format!("🖼 {name}")).clicked() {
+                                use_tex = Some(tid);
                             }
                         }
                     });
@@ -748,6 +854,25 @@ fn bottom_panel(
             if let Some(e) = gs.scene.get_mut(sel) {
                 e.components.push(Component::Script { path: p });
             }
+        }
+    }
+    if let Some(t) = use_tex {
+        let mut done = false;
+        if let Some(sel) = gs.selected {
+            if let Some(e) = gs.scene.get_mut(sel) {
+                for c in e.components.iter_mut() {
+                    match c {
+                        Component::Sprite { tex, .. } | Component::Tilemap { tex, .. } => {
+                            *tex = t;
+                            done = true;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if !done {
+            gs.gui.say("Select a Sprite or Tilemap first, then click the image");
         }
     }
 }
