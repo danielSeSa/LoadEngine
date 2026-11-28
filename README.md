@@ -341,36 +341,78 @@ Snapshots are simple and bug-resistant. When scenes grow large, swap them for co
 ```
 LoadEngine/
 ├── Cargo.toml
+├── Cargo.lock
 ├── README.md
+├── LICENSE
 ├── .gitignore
+├── .gitattributes
 └── src/
-    ├── main.rs                 # entry point + winit event loop
-    ├── state.rs                # wgpu/egui setup, AppState, render()
+    ├── main.rs                 # entry point + winit event loop (waits for events)
+    ├── state.rs                # wgpu/egui setup, AppState, workspace on/off, render()
     │
     ├── editor/                 # 💻 code editor logic (pure)
-    │   ├── mod.rs              #   EditorState: tabs, files, save, run, find/replace
-    │   ├── document.rs         #   one open file (text, selection, diagnostics)
-    │   ├── edit.rs             #   pure text ops: newline, auto-close, indent, comment
-    │   ├── lexer.rs            #   tokenizer for syntax highlighting
+    │   ├── mod.rs              #   EditorState: tabs, files, save, run, find, settings
+    │   ├── document.rs         #   one open file (text, selection, tokens, diagnostics)
+    │   ├── edit.rs             #   pure text ops: newline, auto-close, indent, comment, line ops
+    │   ├── lexer.rs            #   tokenizer for several languages
+    │   ├── complete.rs         #   auto-complete: snippets, keywords, project words
+    │   ├── palette.rs          #   command palette + fuzzy matcher
+    │   ├── theme.rs            #   editor colour themes
     │   ├── diagnostics.rs      #   bracket-balance checker
     │   ├── console.rs          #   log entries + filters
     │   └── find.rs             #   find state + byte→char range conversion
     │
     ├── game/                   # 🎮 game engine logic (pure)
     │   ├── mod.rs              #   Scene, Entity, Component, GameState, Play mode, undo
-    │   └── mesh.rs             #   Primitive enum, Mesh, MeshLib (incl. Custom meshes)
+    │   ├── mesh.rs             #   Primitive, Mesh, MeshLib (incl. Custom meshes), ear clipping
+    │   ├── gui.rs
+    │   ├── scene_io.rs
+    │   └── texture.rs          #   TextureLib: CPU textures shared with the renderer
     │
     ├── modeling/               # 🧊 mesh modeling logic (pure)
     │   ├── mod.rs              #   ModelState, camera math, modal operators, live sync
     │   ├── mesh.rs             #   EditMesh: topology, selection, core operators, primitives, OBJ
-    │   └── ops.rs              #   extra operators: fill, dissolve, poke, solidify, loops...
+    │   ├── ops.rs              #   operators: fill, dissolve, poke, solidify, loops...
+    │   └── extra.rs            #   subdivide, bridge, spin, shrink/fatten, collapse, ring, tests
+    │
+    ├── image_editor/           # 🖼 image editor logic (pure)
+    │   ├── mod.rs              #   ImageEditorState: documents, tool state, dialogs
+    │   ├── canvas.rs           #   ImageDocument: layers, compositing, selection, tile undo
+    │   ├── tools.rs            #   brushes, shapes, fill, gradient, selection tools
+    │   ├── filters.rs          #   non-GUI image filters
+    │   ├── transform.rs        #   crop, resize, rotate, flip
+    │   └── io.rs               #   PNG / JPEG / BMP / TGA load and save
+    │
+    ├── audio/                  # 🔊 early work in progress (state only, not wired to the UI yet)
+    │   ├── mod.rs
+    │   ├── mixer.rs
+    │   ├── playlist.rs
+    │   ├── sequencer.rs
+    │   └── state.rs
+    │
+    ├── render/                 # 🖥️ GPU scene rendering
+    │   ├── mod.rs              #   SceneRequest, InstanceRaw, Batch, Link (UI ↔ renderer bridge)
+    │   ├── build.rs            #   fills a SceneRequest: culling, lights, batching, outline
+    │   ├── gpu.rs              #   SceneRenderer (wgpu pipelines, buffers, MSAA, caches)
+    │   └── shader.wgsl         #   scene shader
     │
     └── ui/                     # 🖌️ egui drawing + input only
-        ├── mod.rs              #   top bar + workspace router
+        ├── mod.rs              #   top bar, ✕/➕ workspace toggles, router
+        ├── launcher.rs         #   start screen
         ├── game_engine.rs      #   toolbar, hierarchy, inspector, project/console
-        ├── viewport.rs         #   3D software renderer, picking, gizmos
-        ├── modeling.rs         #   modeling panels + viewport
-        └── editor.rs           #   code editor UI (gutter, highlighting, find bar)
+        ├── game_menu.rs 
+        ├── viewport.rs         #   game viewport: camera, picking, gizmos, overlays
+        ├── viewport2d.rs
+        ├── modeling.rs         #   modeling viewport, hotkeys, context menu, gizmo
+        ├── modeling/           #   Blender-style panels for Modeling
+        │   ├── actions.rs      #     every command in one enum + command catalog
+        │   ├── menu.rs         #     menu bar
+        │   ├── panels.rs       #     tool shelf, header, properties tabs, status bar
+        │   ├── icons.rs        #     painter-drawn icons
+        │   └── help.rs         #     command search, shortcuts, quick start, OBJ window
+        ├── inspector2d.rs 
+        ├── editor.rs           #   code editor UI (gutter, highlighting, find bar)
+        └── image_editor.rs     #   image editor UI (canvas, layers, tool options)
 ```
 
 ---
@@ -618,6 +660,6 @@ LoadEngine is licensed under the **LoadEngine Community Source-Available License
 
 Made with 🦀 Rust, ☕ coffee and a lot of curiosity.
 
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:4b7df5,100:ff9628&height=100&section=footer" alt="footer"/>
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:4b7df5,100:9b1c31&height=100&section=footer" alt="footer"/>
 
 </div>
