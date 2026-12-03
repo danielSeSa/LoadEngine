@@ -14,8 +14,6 @@
 
 **One window. Five workspaces. One Rust binary.**
 
-**English** | [فارسی](README.fa.md)
-
 [Getting Started](#-getting-started) •
 [Features](#-features) •
 [Controls](#-controls) •
