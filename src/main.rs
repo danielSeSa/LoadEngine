@@ -3,14 +3,15 @@
 
 #![allow(float_literal_f32_fallback)]
 
-mod editor;
-mod game;
-mod modeling;
-mod render;
-mod state;
-mod ui;
+//! LoadEngine entry point: creates the window and runs the winit event loop (sleeps until an event arrives).
+
+mod app;
+mod audio_studio;
+mod code_editor;
+mod game_engine;
 mod image_editor;
-mod audio;
+mod modeling;
+mod shared;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -20,7 +21,7 @@ use winit::{
     window::WindowBuilder,
 };
 
-use state::State;
+use app::window::State;
 
 fn main() {
     let event_loop = EventLoop::new().unwrap();
